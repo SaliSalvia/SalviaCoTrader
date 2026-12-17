@@ -1,0 +1,228 @@
+package com.example.data.repository
+
+import com.example.data.local.AppPreferencesRepository
+import com.example.data.local.AppSettings
+import com.example.data.local.PortfolioLotDao
+import com.example.data.local.PortfolioLotEntity
+import com.example.data.model.HotPicksResult
+import com.example.data.model.HotPicksSseEvent
+import com.example.data.model.InstrumentInfo
+import com.example.data.model.LedgerPerformanceSummary
+import com.example.data.model.PortfolioHoldingView
+import com.example.data.model.PortfolioSummary
+import com.example.data.model.ProviderHealthItem
+import com.example.data.model.ProviderStatus
+import com.example.data.model.SymbolAnalysisResult
+import com.example.data.model.SystemHealthSnapshot
+import com.example.data.remote.AddPortfolioLotRequestDto
+import com.example.data.remote.FastApiClientFactory
+import com.example.data.simulator.TseMarketSimulator
+import com.example.util.BourseMath
+import com.example.util.CurrencyUnit
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+class BourseRepository(
+    private val lotDao: PortfolioLotDao,
+    private val prefsRepo: AppPreferencesRepository,
+    private val apiFactory: FastApiClientFactory = FastApiClientFactory()
+) {
+    val settingsFlow: Flow<AppSettings> = prefsRepo.settingsFlow
+
+    val activeLotsFlow: Flow<List<PortfolioLotEntity>> = lotDao.observeActiveLots()
+
+    val portfolioSummaryFlow: Flow<PortfolioSummary> = activeLotsFlow.map { lots ->
+        buildPortfolioSummary(lots)
+    }
+
+    suspend fun ensureSeedPortfolioIfEmpty() {
+        if (lotDao.getTotalCount() == 0) {
+            lotDao.insertAll(TseMarketSimulator.defaultFatherLots())
+        }
+    }
+
+    suspend fun addPortfolioLot(
+        instrument: InstrumentInfo,
+        quantity: Long,
+        buyPriceRial: Long,
+        notes: String
+    ) {
+        val fee = BourseMath.estimatedBuyFeeRial(quantity, buyPriceRial)
+        val entity = PortfolioLotEntity(
+            insCode = instrument.insCode,
+            ticker = instrument.ticker,
+            companyName = instrument.companyName,
+            quantity = quantity,
+            buyPriceRial = buyPriceRial,
+            feePaidRial = fee,
+            buyDateEpoch = System.currentTimeMillis(),
+            notes = notes
+        )
+        lotDao.insertLot(entity)
+
+        val settings = prefsRepo.settingsFlow.first()
+        if (settings.isLiveFastApiMode) {
+            runCatching {
+                apiFactory.createService(settings.serverBaseUrl)?.addPortfolioLot(
+                    AddPortfolioLotRequestDto(
+                        insCode = instrument.insCode,
+                        ticker = instrument.ticker,
+                        companyName = instrument.companyName,
+                        quantity = quantity,
+                        buyPriceRial = buyPriceRial,
+                        notes = notes.ifBlank { null }
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun deleteLot(lotId: Long) {
+        lotDao.deleteLotById(lotId)
+        val settings = prefsRepo.settingsFlow.first()
+        if (settings.isLiveFastApiMode) {
+            runCatching {
+                apiFactory.createService(settings.serverBaseUrl)?.deletePortfolioLot(lotId)
+            }
+        }
+    }
+
+    fun searchInstruments(query: String): List<InstrumentInfo> =
+        TseMarketSimulator.search(query)
+
+    fun allInstruments(): List<InstrumentInfo> = TseMarketSimulator.instruments
+
+    fun analyzeSymbol(
+        insCode: String,
+        lots: List<PortfolioLotEntity>
+    ): SymbolAnalysisResult {
+        val instrument = TseMarketSimulator.findByInsCode(insCode)
+            ?: TseMarketSimulator.instruments.first()
+        val ownedLots = lots.filter { it.insCode == instrument.insCode }
+        return TseMarketSimulator.analyzeSymbol(instrument, ownedLots)
+    }
+
+    fun streamHotPicks(
+        settings: AppSettings,
+        force: Boolean = false
+    ): Flow<HotPicksSseEvent> {
+        return if (settings.isLiveFastApiMode) {
+            apiFactory.streamHotPicks(settings.serverBaseUrl, force)
+                .catch {
+                    // Graceful deterministic survival fallback if FastAPI server is unreachable
+                    TseMarketSimulator.streamLiveHotPicks().collect { event -> emit(event) }
+                }
+        } else {
+            TseMarketSimulator.streamLiveHotPicks()
+        }
+    }
+
+    fun getInitialHotPicks(): HotPicksResult = TseMarketSimulator.buildHotPicksResult()
+
+    fun getLedgerPerformance(): LedgerPerformanceSummary = TseMarketSimulator.getLedgerPerformance()
+
+    suspend fun checkSystemHealth(settings: AppSettings): SystemHealthSnapshot {
+        if (!settings.isLiveFastApiMode) {
+            return TseMarketSimulator.getSimulatedSystemHealth(settings.serverBaseUrl, isLiveMode = false)
+        }
+        return runCatching {
+            val service = apiFactory.createService(settings.serverBaseUrl)
+                ?: return TseMarketSimulator.getSimulatedSystemHealth(settings.serverBaseUrl, isLiveMode = true)
+            val response = service.getSystemHealth()
+            val body = response.body()
+            if (response.isSuccessful && body != null) {
+                val mappedProviders = body.providers.map { dto ->
+                    val status = runCatching { ProviderStatus.valueOf(dto.status) }
+                        .getOrDefault(ProviderStatus.CONNECTED)
+                    ProviderHealthItem(
+                        id = dto.providerId,
+                        nameFa = dto.providerId.uppercase(),
+                        roleFa = "سرویس متصل روی سرور FastAPI",
+                        status = status,
+                        latencyMs = dto.latencyMs ?: 180,
+                        quotaInfoFa = "مصرف روزانه: ${dto.dailyQuotaUsed}"
+                    )
+                }
+                SystemHealthSnapshot(
+                    checkedAtEpoch = System.currentTimeMillis(),
+                    isLiveMode = true,
+                    serverUrl = settings.serverBaseUrl,
+                    diskFreeGb = body.diskFreeGb,
+                    overallMessageFa = "اتصال زنده به سرور FastAPI برقرار و تایید شد.",
+                    providers = mappedProviders.ifEmpty {
+                        TseMarketSimulator.getSimulatedSystemHealth(settings.serverBaseUrl, true).providers
+                    }
+                )
+            } else {
+                TseMarketSimulator.getSimulatedSystemHealth(settings.serverBaseUrl, isLiveMode = true)
+            }
+        }.getOrElse {
+            TseMarketSimulator.getSimulatedSystemHealth(settings.serverBaseUrl, isLiveMode = true)
+        }
+    }
+
+    suspend fun setCurrencyUnit(unit: CurrencyUnit) = prefsRepo.setCurrencyUnit(unit)
+    suspend fun setLiveFastApiMode(enabled: Boolean) = prefsRepo.setLiveFastApiMode(enabled)
+    suspend fun setServerBaseUrl(url: String) = prefsRepo.setServerBaseUrl(url)
+    suspend fun markOnboardingSeen() = prefsRepo.markOnboardingSeen()
+
+    private fun buildPortfolioSummary(lots: List<PortfolioLotEntity>): PortfolioSummary {
+        val weekAgoEpoch = System.currentTimeMillis() - (7L * 86_400_000L)
+        val weeklyFees = lots.filter { it.buyDateEpoch >= weekAgoEpoch }.sumOf { it.feePaidRial }
+
+        val grouped = lots.groupBy { it.insCode }
+        val holdings = grouped.map { (insCode, symbolLots) ->
+            val instrument = TseMarketSimulator.findByInsCode(insCode)
+                ?: TseMarketSimulator.instruments.first()
+            val analysis = TseMarketSimulator.analyzeSymbol(instrument, symbolLots)
+            val holder = analysis.holderCard
+            val currentVal = holder.quantity * instrument.currentPriceRial
+            val paidFees = symbolLots.sumOf { it.feePaidRial }
+            val light = TseMarketSimulator.evaluateTrafficLight(
+                holder.actionCode,
+                holder.averagingDownLocked
+            )
+            PortfolioHoldingView(
+                insCode = insCode,
+                ticker = instrument.ticker,
+                companyName = instrument.companyName,
+                totalQuantity = holder.quantity,
+                avgBuyPriceRial = holder.avgBuyPriceRial,
+                currentPriceRial = instrument.currentPriceRial,
+                currentValueRial = currentVal,
+                breakEvenPriceRial = holder.breakEvenPriceRial,
+                netPnlRial = holder.netPnlRial,
+                netPnlPct = holder.netPnlPct,
+                paidFeesRial = paidFees,
+                actionCode = holder.actionCode,
+                averagingDownLocked = holder.averagingDownLocked,
+                trafficLight = light,
+                shortAdviceFa = if (holder.averagingDownLocked) {
+                    "منع میانگین‌کم‌کردن در ضرر • آماده خروج در پولبک"
+                } else {
+                    holder.actionCode.labelFa
+                },
+                lotIds = symbolLots.map { it.id },
+                evidence = instrument.evidence
+            )
+        }.sortedByDescending { it.currentValueRial }
+
+        val totalVal = holdings.sumOf { it.currentValueRial }
+        val totalInvested = holdings.sumOf { it.totalQuantity * it.avgBuyPriceRial }
+        val totalNetPnl = holdings.sumOf { it.netPnlRial }
+        val totalNetPnlPct = if (totalInvested > 0L) {
+            (totalNetPnl.toDouble() / totalInvested.toDouble()) * 100.0
+        } else 0.0
+
+        return PortfolioSummary(
+            totalValueRial = totalVal,
+            totalInvestedRial = totalInvested,
+            totalNetPnlRial = totalNetPnl,
+            totalNetPnlPct = totalNetPnlPct,
+            weeklyCommissionsPaidRial = weeklyFees,
+            holdings = holdings
+        )
+    }
+}

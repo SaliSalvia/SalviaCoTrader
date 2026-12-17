@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">اینیکی واسه باباعه</string>
+    <string name="app_subtitle">ی تیم تحلیلگر ، واسه خودت</string>
+    <string name="tab_home">خانه</string>
+    <string name="tab_hot_picks">پیشنهادات داغ</string>
+    <string name="tab_search">جستجو</string>
+    <string name="tab_portfolio">سبد من</string>
+    <string name="tab_ledger">کارنامه و سلامت</string>
+    <string name="unit_toman">تومان</string>
+    <string name="unit_rial">ریال</string>
+    <string name="btn_evidence">شواهد</string>
+    <string name="btn_full_analysis">تحلیل کامل</string>
+    <string name="hero_discover_hot_picks">کشف پیشنهادات داغ روز</string>
+    <string name="hero_discover_subtitle">تحلیل زنده موازی تابلو، نمودار، کدال و اخبار</string>
+</resources>

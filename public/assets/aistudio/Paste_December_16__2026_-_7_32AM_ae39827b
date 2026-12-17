@@ -1,0 +1,377 @@
+این **سند طراحی جامع سیستم (System Design Document — نسخه 2.1)** مرجع واحد پیاده‌سازی برای بک‌اند (`FastAPI`)، فرانت‌اند (`Google AI Studio / Vite`)، استقرار ابری (`Runflare`) و بیلد اندروید (`GitHub Actions + Capacitor`) است.
+
+---
+
+# سند طراحی مهندسی و معماری محصول
+**نام پروژه:** Bourse Intelligence (هوشیار سرمایه)  
+**نسخه سند:** `2.1 (Final Production Blueprint)`  
+**هدف سیستم:** دستیار هوشمند ضدضرر، تحلیل‌گر موازی (تکنیکال + بنیادی/کدال/اخبار) و یابنده زنده پیشنهادات ۳ افقی برای بازار بورس و فرابورس ایران  
+
+---
+
+## ۱. اصول بنیادین معماری و قواعد ایمنی سیستم
+
+1. **قطعی‌محور پیش از هوش مصنوعی (`Deterministic First`):** تمام محاسبات اندیکاتورها، سطوح حمایت/مقاومت، حد ضرر (بر اساس ATR)، کارمزد معاملات، و قوانین منع ضرر در پایتون به‌صورت قطعی محاسبه می‌شوند. اگر تمام APIهای هوش مصنوعی و جستجوی بین‌المللی قطع شوند، سیستم **۱۰۰٪ قابل استفاده باقی می‌ماند**.
+2. **معامله‌گری مشورتی با پیش‌فرضِ صبر:** سیستم هیچ سفارشی را خودکار ثبت نمی‌کند؛ تصمیم‌های `دست نگه دار (WAIT)` و `پرهیز (AVOID)` خروجی‌های درجه یک هستند.
+3. **حسابداری استاندارد ریال / تومان و زمان:**
+   * تمام قیمت‌ها در دیتابیس و قراردادهای API به **ریال (`Rial`)** و زمان‌ها به **UTC ISO-8601** ذخیره می‌شوند.
+   * لایه نمایش (UI) بر اساس انتخاب کاربر مقادیر را به **تومان** (خواناتر برای کاربر ایرانی) و تاریخ **شمسی (Jalali)** تبدیل می‌کند.
+4. **واقعیت کارمزد بورس ایران در تمام محاسبات:** کارمزد رفت‌وبرگشت معامله سهام حدود **`1.25%`** (شامل کارمزد خرید + کارمزد فروش و **`0.5%`** مالیات فروش که حتی در صورت ضرر هم کسر می‌شود) در محاسبه سود خالص و نقطه سربه‌سر لحاظ می‌شود.
+
+---
+
+## ۲. زیرساخت استقرار و بودجه سخت‌افزاری (Runflare)
+
+سیستم به‌صورت **تک‌کانتینر یکپارچه (`Modular Monolith`)** روی سرور **رانفلر ایران** (`2.5 GB RAM | 1.2 GHz CPU | ~2.5 GB Storage`) مستقر می‌شود:
+
+| لایه در کانتینر | فناوری انتخابی | بودجه رم | بودجه دیسک | دلیل فنی |
+| :--- | :--- | :--- | :--- | :--- |
+| **وب‌سرور و API** | `Python 3.12` + `FastAPI` + `Uvicorn (1 Worker)` | `~150 MB` | `~220 MB` | سرو همزمان APIها و فایل‌های استاتیک `dist/` بدون نیاز به Node.js در رم |
+| **موتور ریاضی TA** | `pandas` + `numpy` + `pandas-ta-classic` | `~70 MB` | `~45 MB` | فورک فعال و سازگار با Python 3.12+ بدون نیاز به کامپایل C کتابخانه TA-Lib |
+| **زمان‌بند پس‌زمینه** | `APScheduler` (داخلی) | `~15 MB` | `0` | حذف کامل Celery و Redis |
+| **پایگاه داده و کش** | `SQLite (WAL Mode)` + `cachetools (TTL)` | `~35 MB` | `< 450 MB` | حذف کامل Postgres/Timescale؛ پاکسازی خودکار خبرهای خام بالای ۶۰ روز |
+| **خزشگر وب سبک** | `httpx` + `curl_cffi` + `trafilatura` + `feedparser` | `~30 MB` | `~15 MB` | **ممنوعیت مطلق Playwright/Crawl4AI** به دلیل محدودیت رم و دیسک |
+| **فرانت‌اند استاتیک** | `Vite + React + TS` (`dist/` کامپایل‌شده) | `0` | `< 12 MB` | فونت `Vazirmatn` و چارت `lightweight-charts` تماماً Self-Hosted بدون CDN خارجی |
+| **جمع کل و حاشیه امن** | **بیش از ۱.۸ گیگابایت رم و ۱.۷ گیگابایت فضا آزاد** | **`~300–420 MB`** | **`~740 MB`** | پایداری کامل در زمان اجرای موازی تحلیل ۱۸ کاندیدا |
+
+### سیاست پایداری دیسک، دامنه و عبور از محدودیت شبکه
+* **بکاپ خودکار SQLite:** فایل دیتابیس در Volume متصل‌شده (`/data/bourse.db`) نگهداری می‌شود و یک تسک شبانه بکاپ فشرده را به **MinIO رانفلر (S3)** یا چت خصوصی ربات **بله** ارسال می‌کند (محافظت کامل در برابر پاک شدن دیسک در ری‌استارت).
+* **دامنه و HTTPS:** اتصال با دامنه **`.ir`** + گواهی **Let's Encrypt** (دوری از ZeroSSL و اختلالات دامنه `.com` برای PWA و Android).
+* **دروازه سرویس‌های جهانی (`Dual-Path Adapter`):**
+  1. *اولویت ۱ (رایگان):* درخواست به Gemini / Groq / Exa / Tavily از طریق یک **Cloudflare Worker رایگان** با کلید امنیتی مشترک.
+  2. *اولویت ۲ (در اختلال اینترنت بین‌الملل):* سوئیچ خودکار روی یک درگاه OpenAI-compatible داخلی (مثل GapGPT.ir / AvalAI).
+  3. *اولویت ۳ (حالت بقا):* تولید تحلیل بدون نیاز به هیچ AI خارجی صرفاً با موتور ریاضی پایتون.
+
+---
+
+## ۳. ماتریس منابع داده و زنجیره پشتیبان (Multi-API Cascade)
+
+| نیاز داده | منبع اصلی (`Primary`) | پشتیبان ۱ (`Fallback 1`) | پشتیبان ۲ (`Fallback 2`) | سیاست کش و محدودیت |
+| :--- | :--- | :--- | :--- | :--- |
+| **تابلو، عمق ۵ سطحه، حقیقی/حقوقی، تاریخچه تعدیل‌شده** | `tehran-stocks>=3` (روی `cdn.tsetmc.com`) | `webgw.tse.ir` (با کد `ISIN`) | `BrsApi.ir` (کلید رایگان؛ ~۱۰۰۰ ریکوئست/روز) | تابلوی بازار: کش ۳–۵ دقیقه‌ای در ساعات بازار؛ کندل ۲ دقیقه‌ای از `BrsApi` برای افق چند ساعته |
+| **بنیادی، فروش ماهانه و افشا** | `search.codal.ir/api/search/v2/q` | اطلاعیه‌های ناظر در `tehran-stocks` | حباب NAV صندوق‌ها (`tehran-stocks` / `FIPIRAN`) | **وقفه اجباری ≥ ۲.۵ ثانیه** بین هر ریکوئست کدال + کش ۳۰ دقیقه‌ای برای جلوگیری از بلاک IP |
+| **دلار، طلا و کامودیتی‌ها** | `BrsApi.ir` (نرخ طلا و ارز داخل) | `yfinance` (رایگان؛ مس، نفت برنت، طلا و روی جهانی) | `Twelve Data` (۸۰۰/روز رایگان؛ کامودیتی جهانی) | به‌روزرسانی هر ۳۰ دقیقه در تایم بازار (صرفاً برای سهام دلاری/فلزی/پالایشی) |
+| **اخبار، شایعات و خزش وب** | RSS رسانه‌های بورس ایران + `t.me/s/` با `curl_cffi` + `trafilatura` | سرچ رویدادمحور از Worker: `Exa.ai` + `Tavily` + `BrightData SERP` + `GDELT` | `SerpApi` + `Jina Reader` + `Firecrawl` | خوشه‌بندی ضدتکرار عناوین (`10 کپی = 1 منبع تأییدنشده`) |
+| **هوش مصنوعی (پالایش + استدلال)** | `Groq` (پالایش سریع اخبار خام) + `Gemini Flash` (با `include_thoughts=True`) | `OpenRouter (:free)` + `Cloudflare Workers AI` یا درگاه داخلی | قالب‌های توضیحی قطعی پایتون (بدون AI) | کش ۴ ساعته برای تحلیل عمیق تک‌سهم مگر فشردن «اسکن مجدد» |
+| **هشدار و نوتیفیکیشن** | ربات پیام‌رسان **بله (`tapi.bale.ai`)** | Web Push (بومی/نجوا) | پیامک داخلی (صرفاً هشدار شکست حد ضرر) | ارسال هشدار تغییر وضعیت سهم‌های پرتفوی پدر |
+
+---
+
+## ۴. ساختار مخزن یکپارچه (`Monorepo`) و پایپ‌لاین خودکار
+
+```text
+bourse-intelligence/
+├── .github/
+│   └── workflows/
+│       └── build-android-apk.yml   # ساخت و امضای خودکار APK در هر تگ/پوش
+├── frontend/                       # خروجی Vite + React + TS از Google AI Studio
+│   ├── public/
+│   │   ├── fonts/                  # فونت‌های Vazirmatn WOFF2 (Self-hosted)
+│   │   └── manifest.webmanifest
+│   ├── resources/                  # آیکون و اسپلش اندروید (1024x1024)
+│   ├── src/
+│   │   ├── api/                    # کلاینت REST/SSE + سوییچ Mock زنده برای AI Studio
+│   │   ├── components/             # هسته ۳بعدی SSE، کارت ۳افقی، کشوی شواهد، چارت
+│   │   └── pages/
+│   ├── capacitor.config.ts
+│   └── package.json
+├── backend/
+│   ├── app/
+│   │   ├── main.py                 # FastAPI + CORS (شامل localhost/capacitor) + StaticFiles
+│   │   ├── config.py
+│   │   ├── db.py                   # SQLite WAL + Schema + Backup Job
+│   │   ├── adapters/               # tsetmc, brsapi, codal, commodities, news, llm, bale
+│   │   ├── engines/                # technical, fundamental, rumor_verifier, hot_picks, decision
+│   │   └── routers/                # health, portfolio, instruments, analysis, hot_picks, ledger
+│   └── requirements.txt
+└── Dockerfile                      # بیلد ۲ مرحله‌ای (Node build -> Python slim runtime)
+```
+
+### منطق دیپلوی و بیلد خودکار
+1. **دیپلوی مستقیم در رانفلر:** اتصال مخزن به رانفلر با **GitHub OAuth (`Auto Pull`)**. فایل `Dockerfile` در مرحله ۱ پوشه `frontend/` را به `dist/` بیلد می‌کند و در مرحله ۲ روی `python:3.12-slim` بک‌اند FastAPI را طوری اجرا می‌کند که `/` فایل‌های استاتیک را بدهد و `/api/v1/*` منطق سیستم را.
+2. **ساخت APK در GitHub Actions:** با هر آپدیت `frontend/` یا تگ نسخه، ورک‌فلو دستورات `npm ci && npm run build` و `npx cap sync android` و `./gradlew assembleRelease` را اجرا کرده، با Keystore ذخیره‌شده در GitHub Secrets (`KEYSTORE_BASE64`) امضا می‌کند و فایل `.apk` را در **GitHub Releases** منتشر می‌نماید. فایل APK با `VITE_API_BASE_URL=https://api.yourdomain.ir` کامپایل می‌شود و CORS بک‌اند مبداهای `https://localhost` و `capacitor://localhost` را مجاز می‌دارد.
+
+---
+
+## ۵. مدل داده (`SQLite WAL Schema`)
+
+```sql
+-- ۱. پله‌های واقعی دارایی پدر (محاسبه دقیق میانگین و کارمزد)
+CREATE TABLE portfolio_lots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ins_code TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    company_name TEXT NOT NULL,
+    quantity INTEGER NOT NULL,
+    buy_price_rial INTEGER NOT NULL,
+    fee_paid_rial INTEGER NOT NULL DEFAULT 0,
+    buy_date_utc TEXT NOT NULL,
+    notes TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+-- ۲. کاتالوگ نمادها و متادیتا (اصلاح خودکار ی/ک فارسی)
+CREATE TABLE instruments_cache (
+    ins_code TEXT PRIMARY KEY,
+    isin TEXT,
+    ticker TEXT NOT NULL,
+    ticker_norm TEXT NOT NULL,
+    company_name TEXT NOT NULL,
+    market_type TEXT NOT NULL,       -- BOURSE | FARABOURSE | ETF | FUND
+    sector_name TEXT,
+    sector_pe REAL,
+    base_volume INTEGER,
+    updated_at TEXT NOT NULL
+);
+
+-- ۳. اخبار و شایعات خوشه‌بندی‌شده (حذف خودکار بالای ۶۰ روز)
+CREATE TABLE news_clusters (
+    id TEXT PRIMARY KEY,
+    ins_code TEXT,
+    cluster_hash TEXT NOT NULL,
+    title_fa TEXT NOT NULL,
+    summary_fa TEXT NOT NULL,
+    source_name TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    source_tier TEXT NOT NULL,       -- OFFICIAL_CODAL | CREDIBLE_MEDIA | UNVERIFIED_RUMOR | CONTRADICTED
+    impact_direction TEXT NOT NULL,  -- POSITIVE | NEGATIVE | NEUTRAL
+    impact_horizon TEXT NOT NULL,    -- INTRADAY | SHORT_TERM | MEDIUM_TERM
+    corroboration_count INTEGER NOT NULL DEFAULT 1,
+    published_at_utc TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+-- ۴. کش تحلیل‌های تک‌سهم و پیشنهادات داغ روز
+CREATE TABLE analysis_cache (
+    cache_key TEXT PRIMARY KEY,      -- e.g. "symbol:7745894403636165" or "hot_picks:latest"
+    payload_json TEXT NOT NULL,
+    market_regime TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+-- ۵. لجر آزمایشی و ثبت تاریخچه (سنجش اعتبار واقعی پیشنهادات)
+CREATE TABLE recommendation_ledger (
+    id TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL,       -- HOT_PICK_INTRADAY | HOT_PICK_SHORT | HOT_PICK_MEDIUM | SYMBOL_CHECK
+    ins_code TEXT NOT NULL,
+    ticker TEXT NOT NULL,
+    role TEXT NOT NULL,              -- BUYER | HOLDER
+    action_code TEXT NOT NULL,
+    confluence_score INTEGER NOT NULL,
+    price_at_rec_rial INTEGER NOT NULL,
+    stop_loss_rial INTEGER,
+    target_rial INTEGER,
+    index_at_rec REAL,
+    eval_5d_return_pct REAL,
+    eval_20d_return_pct REAL,
+    eval_60d_return_pct REAL,
+    benchmark_20d_pct REAL,
+    created_at TEXT NOT NULL
+);
+
+-- ۶. وضعیت سلامت و سهمیه APIها
+CREATE TABLE provider_health (
+    provider_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,            -- CONNECTED | DELAYED | RATE_LIMITED | FAILED
+    latency_ms INTEGER,
+    daily_quota_used INTEGER NOT NULL DEFAULT 0,
+    last_success_utc TEXT,
+    last_error TEXT
+);
+```
+
+---
+
+## ۶. قراردادهای API و پروتکل استریم زنده (`API & SSE Contracts`)
+
+### ۶.۱ ساختار استاندارد «شواهد سراسری» (`EvidenceBundle` — برای دکمه شواهد در تمام بخش‌ها)
+هر کارت سهم (در پرتفوی، جستجو، خریدار/فروشنده و هر ۱۲ پیشنهاد داغ روز) این آبجکت را در پاسخ JSON خود دارد:
+
+```json
+{
+  "evidence": {
+    "technical_summary": "شکست مقاومت ۲۰ روزه با حجم ۲.۴ برابر میانگین ماهانه؛ RSI روی ۵۸ و واگرایی مثبت تایید شده.",
+    "orderbook_flow_summary": "ورود ۱۸ میلیارد تومان پول حقیقی؛ سرانه خرید ۳.۱ برابر فروش؛ بدون قفل صف خرید.",
+    "fundamental_codal": {
+      "summary": "رشد ۴۲٪ مبلغ فروش ماهانه آذر نسبت به ماه قبل در آخرین گزارش کدال؛ P/E سهم ۶.۲ در برابر میانگین صنعت ۷.۸.",
+      "codal_url": "https://codal.ir/Reports/..."
+    },
+    "news_and_rumors": [
+      {
+        "title": "تایید نرخ جدید تسعیر خوراک شرکت در اطلاعیه شفاف‌سازی",
+        "tier": "OFFICIAL_CODAL",
+        "impact": "POSITIVE",
+        "url": "https://..."
+      },
+      {
+        "title": "شنیده‌های افزایش سرمایه ۱۰۰ درصدی از سود انباشته",
+        "tier": "UNVERIFIED_RUMOR",
+        "impact": "POSITIVE",
+        "url": "https://..."
+      }
+    ],
+    "invalidation_and_risk": "در صورت از دست رفتن حمایت ۱۲,۴۰۰ ریال با حجم بالا یا خروج پول بیش از ۱۰ میلیارد تومان، سناریو باطل است."
+  }
+}
+```
+
+### ۶.۲ اندپوینت‌های اصلی REST (`/api/v1`)
+1. `GET /api/v1/system/health`  
+   بررسی وضعیت زنده TSETMC، BrsApi، کدال، موتور جستجو، AI و فضای دیسک برای صفحه ورود اول (`Splash Diagnostics`).
+2. `GET /api/v1/portfolio` | `POST /api/v1/portfolio/lots` | `DELETE /api/v1/portfolio/lots/{id}`  
+   مدیریت پرتفوی پدر + بازگشت جمع ارزش، سود/زیان خالص **پس از کسر ۱.۲۵٪ کارمزد**، «مجموع کارمزد پرداختی این هفته» و وضعیت آنی هر سهم سبد همراه با آبجکت `evidence`.
+3. `GET /api/v1/instruments/search?q=...`  
+   جستجوی آنی فارسی با نرمال‌سازی خودکار `ی/ک` عربی و تفکیک نوع ابزار (`سهام | فرابورس | صندوق ETF`).
+4. `POST /api/v1/analysis/{ins_code}?force=false`  
+   اجرای موازی شاخه A (تکنیکال) و شاخه B (بنیادی/کدال/اخبار) و بازگرداندن تحلیل دوگانه:
+   * `buyer_card`: اقدام (`BUY_NOW | SCALE_IN | BUY_PULLBACK | WAIT | AVOID`)، محدوده خرید، پله ۱ و ۲، حد ضرر ATR، هدف سود خالص پس از کارمزد، و `evidence`.
+   * `holder_card`: (با لحاظ میانگین خرید پدر در پرتفوی) اقدام (`HOLD_SHORT | HOLD_MEDIUM | SCALE_IN_SAFE | PARTIAL_SELL | EXIT_FAST`)، سود/زیان خالص، نقطه سربه‌سر (`buy_price * 1.0125`)، حد ضرر متحرک، و `evidence`.
+   * `metrics_3d`: جداسازی صریح ۳ شاخص: `data_quality_pct` (کیفیت داده)، `confluence_score` (قدرت هم‌گرایی شواهد)، `risk_level` (`LOW | MEDIUM | HIGH`).
+5. `GET /api/v1/ledger/performance`  
+   نمایش کارنامه واقعی پیشنهادات قبلی سیستم در بازه‌های ۵، ۲۰ و ۶۰ روزه در برابر شاخص کل.
+
+### ۶.۳ پروتکل استریم زنده پیشنهادات داغ روز: `GET /api/v1/hot-picks/stream?force=false` (`SSE`)
+با کلیک کاربر روی **«پیشنهادات داغ روز»**، این اندپوینت جریان زنده رویدادهای زیر را ارسال می‌کند:
+
+* **رویداد ۱ — پیشرفت و تغییر مرحله (`event: stage`):**
+  ```json
+  {
+    "percent": 45,
+    "step_id": "CODAL_SCAN",
+    "status": "RUNNING",
+    "message_fa": "در حال دریافت و تطبیق آخرین گزارش‌های کدال برای ۱۸ سهم منتخب...",
+    "eta_seconds": 14
+  }
+  ```
+  *(مقدار `step_id` یکی از ۵ مرحله است: `MARKET_FILTER` ← `CHARTS_TA` ← `CODAL_SCAN` ← `WEB_NEWS` ← `AI_THINKING` ← `RISK_GUARD`)*
+
+* **رویداد ۲ — استریم زنده تفکر هوش مصنوعی (`event: ai_thought`):**
+  ```json
+  {
+    "delta": "بررسی سهم فملی برای افق میان‌مدت: رشد قیمت مس جهانی و فروش ماهانه کدال هم‌راستا هستند، اما مقاومت پیش‌رو فاصله کمی دارد؛ در حال بررسی نسبت ریسک به ریوارد..."
+  }
+  ```
+  *(منبع آن `thought_summary` استریم زنده Gemini `include_thoughts=True` یا در حالت آفلاین، لاگ استدلال گام‌به‌گام موتور پایتون است).*
+
+* **رویداد ۳ — نتیجه نهایی (`event: final_result`):**
+  بازگرداندن ۴ پیشنهاد اولویت‌بندی‌شده در هر ۳ افق (**جمعاً ۱۲ سهم**):
+  ```json
+  {
+    "percent": 100,
+    "generated_at_utc": "2026-12-16T08:30:00Z",
+    "market_regime": {
+      "state": "CAUTIOUS_SIDEWAYS",
+      "summary_fa": "روند شاخص کل خنثی و متمایل به احتیاط است؛ ورود فقط با رعایت پله و حد ضرر."
+    },
+    "horizons": {
+      "intraday_hours": [ /* حداقل ۴ کارت اولویت ۱ تا ۴ */ ],
+      "short_term_days": [ /* حداقل ۴ کارت اولویت ۱ تا ۴ */ ],
+      "medium_term_45d": [ /* حداقل ۴ کارت اولویت ۱ تا ۴ */ ]
+    }
+  }
+  ```
+  **فیلدهای هر کارت درون آرایه‌های سه افق:**
+  `rank (1..4)`, `ins_code`, `ticker`, `company_name`, `current_price_rial`, `confluence_score (0..100)`, `safety_badge ("STRONG_CONVERGENCE" | "CAUTION_BEST_AVAILABLE")`, `entry_zone_rial`, `target_rial`, `net_expected_profit_pct` (پس از کسر ۱.۲۵٪ کارمزد), `stop_loss_rial`, `action_label_fa`, `short_reason_fa`, `evidence` (`EvidenceBundle`).
+
+---
+
+## ۷. موتورهای تحلیلی، ۳ افق زمانی و قوانین سخت ضدضرر
+
+### ۷.۱ فیلتر تخصصی سه افق در قیف زنده (از ۸۰۰ نماد به ۱۲ پیشنهاد)
+1. **مرحله غربالگری اولیه (`0% -> 15%`):** در یک درخواست به `AllSymbols` / تابلو، برای هر افق ۶ کاندیدا (= **۱۸ کاندیدا**) انتخاب می‌شود:
+   * **افق ۱ — نوسان چند ساعته (همان‌روز / T+1):** فقط سهام **باز و غیرقفل در صف خرید**، کندل ۲ دقیقه‌ای `BrsApi` صعودی، حجم لحظه‌ای > `2x` میانگین ماهانه، نسبت قدرت خریدار > `1.7`، هدف سود خالص حداقل **`>= 2.8%`** (تا پس از ۱.۲۵٪ کارمزد سود بماند).
+   * **افق ۲ — کوتاه‌مدت (۳ تا ۱۰ روز کاری):** کندل روزانه تعدیل‌شده (`tehran-stocks`)، خروج از فشردگی یا واگرایی مثبت RSI، تراز ۵ روزه ورود پول حقیقی مثبت، وجود کاتالیست خبری/کدال در ۷ روز اخیر، هدف خالص **`6% تا 15%`**.
+   * **افق ۳ — میان‌مدت (۱۵ تا ۴۵ روز کاری):** روند صعودی هفتگی (بالای EMA50 و ابر ایچیموکو)، رشد واقعی فروش ماهانه در کدال، `P/E` کمتر یا مساوی میانگین صنعت، ورود پول پیوسته هوشمند، هدف خالص **`>= 18%`**.
+
+### ۷.۲ فرمول وزن‌دهی هم‌گرایی (`Confluence Score`)
+$$\text{Score} = 0.25(\text{Technical}) + 0.25(\text{Fundamental/Codal}) + 0.15(\text{Verified News}) + 0.10(\text{Macro/Commodity}) + 0.10(\text{Orderbook/Flow}) + 0.15(\text{Risk/Reward})$$
+
+### ۷.۳ پنج قانون سخت غیرقابل نقض (`Hard Guardrails` در کد پایتون)
+1. **قانون منع «سود قطعی» و برچسب‌گذاری بازار منفی:** هیچ کارتی حق نمایش عبارت «سود قطعی» ندارد. اگر سهمی با وجود قرار گرفتن در جمع ۴ تای برترِ یک افق، امتیاز زیر **`75/100`** داشته باشد یا بازار قرمز باشد، خودکار نشان **`CAUTION_BEST_AVAILABLE` («رتبه برتر موجود — ولی زیر حد نصاب ورود امن»)** می‌گیرد.
+2. **قانون کارمزد و سربه‌سر:** اگر فاصله قیمت فعلی تا مقاومت مهم بعدی کمتر از `2.8%` باشد، سیگنال خرید مسدود می‌شود (`WAIT`).
+3. **قانون قفلِ «میانگین کم کردن»:** اگر پدر سهمی را در ضرر دارد و روند میان‌مدت نزولی یا گزارش کدال منفی است، پیشنهاد خرید بیشتر برای کاهش میانگین **در کد قفل می‌شود** و فقط بین خروج/فروش در پولبک تصمیم گرفته می‌شود.
+4. **قانون نقدشوندگی و صف:** سهام متوقف، مشکوک به دستکاری با صف فروش قفل‌شده یا ارزش معاملات ناچیز فوراً به `AVOID` می‌روند.
+5. **قانون اعتبارسنجی خبر vs کدال:** ۱۰ سایت که یک شایعه را کپی کرده‌اند ۱ امتیاز `UNVERIFIED_RUMOR` می‌گیرند؛ شایعه به‌تنهایی مجوز خرید نمی‌دهد و هر ادعای متناقض با آخرین گزارش کدال رد (`CONTRADICTED`) می‌شود.
+
+---
+
+## ۸. مشخصات رابط کاربری سه‌بعدیِ صفر-لگ (`3D Zero-Lag UX Spec`)
+
+* **تم بصری:** حالت تاریک لوکس (`#070B14` سرمه‌ای عمیق تا `#0F172A` ذغالی) + شیشه‌های عمقی با حاشیه نوری (`Gold #F59E0B` برای هشدار و پیشنهاد داغ، `Emerald #10B981` برای خرید/نگهداری امن، `Rose #F43F5E` برای خروج/حد ضرر، `Cyan #06B6D4` برای تحلیل‌ها).
+* **ساختار ۵ صفحه اصلی (تب بار پایین در موبایل):**
+  1. **خانه (داشبورد پدر):** کارت خلاصه ارزش کل سبد، سود/زیان واقعی بعد از کارمزد، هشدار بزرگ **«کارمزد پرداختی این هفته»**، دکمه سه‌بعدی درخشان **«🔥 کشف پیشنهادات داغ روز»** و لیست وضعیت تک‌خطی سهم‌های سبد (با چراغ رنگی + دکمه `🔍 شواهد`).
+  2. **پیشنهادات داغ زنده:**
+     * حین اسکن: نمایش **هسته سه‌بعدی مداری با ۵ حلقه نئونی** + درصد پیشرفت وسط حلقه + چک‌لیست ۵ مرحله زنده + باکس کشویی تایپ زنده **«تفکر هوش مصنوعی»**.
+     * پس از پایان: ۳ تب بزرگ (`⚡ چند ساعته` | `📅 کوتاه‌مدت` | `📈 میان‌مدت تا ۴۵ روز`)، در هر تب **۴ کارت سه‌بعدی اولویت‌بندی‌شده** با افکت لمس عمقی، اعداد خرید/هدف/حد ضرر و دو دکمه واضح **`[🔍 شواهد]`** و **`[تحلیل کامل سهم]`**.
+  3. **جستجو و تحلیل تک‌سهم:** نوار جستجوی سریع فارسی + نمای دو کارت مجزا کنار هم/بالا-پایین (**«اگر می‌خوای بخری»** و **«اگر الان داریش»**) + سوئیچ **«نمای پیشرفته»** برای دیدن نمودار `lightweight-charts` و جداول کدال.
+  4. **پرتفوی و لجر آزمایشی:** افزودن پله خرید (نماد، تعداد، قیمت، تومان/ریال) + تب «کارنامه واقعی سیستم (۵/۲۰/۶۰ روزه در برابر شاخص)».
+  5. **وضعیت سیستم و تست اتصال:** چراغ سبز/زرد/قرمز سرویس‌های TSETMC، کدال، اخبار، AI + دکمه تست سلامت.
+* **تجربه سراسری دکمه «شواهد 🔍»:** در کل اپ یک کامپوننت واحد Bottom Sheet باز می‌کند که ۴ تکه کوتاه (تکنیکال، تابلو و پول، کدال با لینک، اخبار/شایعه + خط قرمز ریسک و قیمت ابطال) را با فونت درشت و خوانا برای چشم پدر نمایش می‌دهد.
+
+---
+
+## ۹. پرامپت آماده برای اجرای مستقیم در Google AI Studio (Build Mode)
+
+می‌توانید متن زیر را **دقیقاً کپی کرده و در Google AI Studio (بخش Build)** وارد کنید تا فرانت‌اند سه‌بعدی، روان، کاملاً منطبق با قراردادهای بخش ۶ و آماده اتصال به بک‌اند FastAPI ساخته شود:
+
+```text
+Build a production-grade, ultra-smooth Persian (RTL) mobile-first fintech web application called "هوشیار سرمایه | Bourse Intelligence" using React, Vite, TypeScript, Tailwind CSS, Lucide Icons, and lightweight-charts.
+
+### DESIGN & PERFORMANCE RULES (ZERO-LAG 3D UI):
+1. Language & Direction: 100% Persian (fa-IR), strict `dir="rtl"`, load Vazirmatn font nicely (configured cleanly so we can swap to local `/fonts/` later). Large, high-contrast typography optimized for an older non-professional investor (father).
+2. Aesthetic: Luxury Dark Glassmorphic Fintech Terminal (#070B14 deep navy background, #0F172A elevated cards, subtle specular gold #F59E0B / emerald #10B981 / rose #F43F5E / cyan #06B6D4 rim-lights).
+3. 3D Without Lag: DO NOT use Three.js, Spline, or heavy WebGL. Create rich 3D depth exclusively using GPU-composited CSS (`perspective: 1000px`, `translate3d`, subtle interactive `rotateX/rotateY` tilt on pointer hover/touch, layered shadow depth, and specular top borders). Never apply heavy `backdrop-blur` on long scrollable list items (only on sticky header and modals) to maintain 60fps in Android WebView.
+4. Units: Include a global toggle for displaying amounts in "تومان" (default for readability) or "ریال", while keeping canonical mock prices in Rial under the hood, and Jalali dates in UI.
+
+### ARCHITECTURE & MOCK-TO-LIVE API LAYER (`src/api/client.ts`):
+Create a clean API abstraction with a visible toggle in Settings ("حالت شبیه‌ساز آفلاین / اتصال زنده به سرور FastAPI") plus `VITE_API_BASE_URL`.
+In Demo/Mock mode (default inside AI Studio preview), simulate realistic Tehran Stock Exchange symbols (فولاد، فملی، خودرو، شپنا، وبملت، وتجارت، اهرم، ذوب، شستا، خساپا، فخوز، فارس) and a realistic **SSE Streaming Engine** for Live Hot Picks!
+
+### CORE SCREENS & FEATURES:
+1. **Top Header + Bottom 5-Tab Mobile Nav**:
+   - Tabs: خانه (Dashboard) | پیشنهادات داغ (Hot Picks) | جستجو (Search) | سبد من (Portfolio) | کارنامه و سلامت (Ledger & Status).
+   - Initial onboarding banner/modal on first visit allowing the father to quickly add stocks he currently holds (Symbol, Quantity, Average Buy Price) OR skip to search.
+
+2. **Tab 1 — خانه (Dashboard)**:
+   - Portfolio Summary Card (Total Value, Real Profit/Loss AFTER 1.25% round-trip commission, and a distinct warning badge: "کارمزد پرداختی این هفته").
+   - Hero 3D Glowing CTA Button: "🔥 کشف پیشنهادات داغ روز (تحلیل زنده بازار)".
+   - Father's Holdings Action List: Each owned stock shows a clear traffic-light recommendation badge (e.g., نگه‌دار / فروش پله‌ای / خروج سریع / منع میانگین‌کم‌کردن در ضرر) + a mandatory small "🔍 شواهد" button.
+
+3. **Tab 2 — پیشنهادات داغ روز (Live Streaming Hot Picks — KEY FEATURE)**:
+   - When clicked, immediately trigger a ~10-second live animated simulation of the SSE stream (`MARKET_FILTER` 15% -> `CHARTS_TA` 40% -> `CODAL_SCAN` 65% -> `WEB_NEWS` 80% -> `AI_THINKING` 95% -> `RISK_GUARD` 100%).
+   - **Live 3D Orbital Core**: Build a lightweight (<10KB) SVG + CSS 3D concentric 5-ring glowing orbital core that rotates smoothly on GPU, lights up each ring as its stage completes, displays large animated `%` in the center, and shows a live checklist of step status ("در حال جستجوی کدال..."، "در حال خزش اخبار سطح وب..."، "در حال دریافت نمودارها...").
+   - **Live AI Thought Drawer**: Directly below the core, stream incremental Persian AI reasoning lines smoothly word-by-word (`ai_thought` delta events) inside an expandable neon-cyan glass box ("گزارش تفکر زنده هوش مصنوعی").
+   - **Results View**: Show Market Regime banner, then 3 big tabs:
+     1) "⚡ چند ساعته (همان‌روز / T+1)"
+     2) "📅 کوتاه‌مدت (۳ تا ۱۰ روز)"
+     3) "📈 میان‌مدت (تا ۴۵ روز)"
+     Each tab MUST display at least 4 prioritized ranked cards (Rank #1 to #4).
+     Every card shows: Symbol, Confluence Score % ("هم‌گرایی شواهد: ۸۶٪" — NEVER say "guaranteed profit"), Safety Badge (Green "هم‌گرایی قوی" OR Amber "بهترینِ موجود — احتیاط زیر حد نصاب" if score < 75), Entry Zone, Net Profit Target (after 1.25% fee), Stop Loss (ATR), 1-line reason, and two buttons: `[🔍 شواهد]` and `[تحلیل کامل]`.
+
+4. **Tab 3 — جستجو و تحلیل موازی تک‌سهم (Symbol Intelligence)**:
+   - Fast Persian search normalizing عربی/فارسی `ی/ک`.
+   - Separate 3 confidence gauges: Data Quality %, Confluence Score %, Risk Level.
+   - Dual-Role View clearly split into two distinct 3D cards:
+     - **"اگر قصد خرید داری" (Buyer Role):** Action (ورود سریع / خرید پله‌ای / کمین در اصلاح / صبر / پرهیز), Entry Range, Step 1 & 2, Stop Loss, Net Target, `[🔍 شواهد]`.
+     - **"اگر الان این سهم رو داری" (Holder/Seller Role):** Break-even price (`buyPrice * 1.0125`), Action (نگهداری کوتاه‌مدت / میان‌مدت / فروش پله‌ای / خروج سریع), explicit anti-averaging-down warning if downtrend, `[🔍 شواهد]`.
+   - Expandable "نمای پیشرفته" showing a clean interactive candlestick chart using `lightweight-charts` with Support/Resistance/Stop-Loss price lines.
+
+5. **Global Evidence Drawer / Bottom Sheet (`🔍 شواهد`)**:
+   - Clicking ANY `[🔍 شواهد]` button anywhere in the app opens a sleek bottom sheet with 4 concise blocks:
+     1. 📊 نمودار و تکنیکال
+     2. 🌊 تابلو و جریان پول حقیقی/حقوقی
+     3. 🏛️ بنیادی و گزارش کدال (with clickable badge/link)
+     4. 📰 اخبار و شایعات (distinguishing تایید رسمی کدال vs رسانه معتبر vs شایعه تاییدنشده) + a highlighted red/amber box for **"شرط ابطال و ریسک مخالف"**.
+
+6. **Tab 4 & 5 — کارنامه لجر (5/20/60-day Paper-Trade vs TEDPIX) + وضعیت سلامت APIها (TSETMC, BrsApi, Codal, Search, AI)**.
+
+Ensure clean modular code (`src/types.ts`, `src/mock/marketData.ts`, `src/api/client.ts`, `src/components/...`) so we can later export directly to GitHub and wire it seamlessly to our Python FastAPI backend.
+```
+
+---
+
+### گام بعدی اجرایی
+1. این پرامپت را در **Google AI Studio Build Mode** اجرا کنید و پس از دیدن و تست ظاهر سه‌بعدی و هسته زنده، روی **`Export to GitHub`** کلیک کنید.
+2. لینک یا نام ساختار ساخته‌شده را همین‌جا به من بدهید تا در قدم بعد، **پوشه `backend/` (FastAPI + تست اتصال واقعی فاز ۰ به TSETMC و کدال روی رانفلر)، `Dockerfile` یکپارچه، و فایل `.github/workflows/build-android-apk.yml`** را دقیقاً بر اساس همین سند برایتان آماده کنم.

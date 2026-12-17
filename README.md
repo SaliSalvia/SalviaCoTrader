@@ -1,11 +1,32 @@
-<div align="center">
+# اینیکی واسه باباعه - تحلیلگر شخصی
+**«ی تیم تحلیلگر ، واسه خودت»**
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+اپلیکیشن بومی اندروید (Kotlin + Jetpack Compose) برای مدیریت ضدضرر پرتفوی بورس ایران، کشف پیشنهادات داغ ۳ افقی، تحلیل موازی خریدار/دارنده با محاسبه کارمزد ۱.۲۵٪ و کشوی سراسری شواهد.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## ساخت خودکار فایل نصبی APK در GitHub Actions
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+فایل ورک‌فلوی `.github/workflows/build-android-apk.yml` آماده اجراست. به محض انتقال (Push / Import) پروژه به ریپازیتوری گیت‌هاب:
 
-</div>
+1. **بیلد خودکار بدون نیاز به هیچ تنظیم اضافی (Zero-Config):**
+   - با هر `push` روی شاخه `main` / `master` یا اجرای دستی از تب **Actions -> Build Installable Android APK -> Run workflow**:
+   - تست‌های واحد (`testDebugUnitTest`) اجرا می‌شوند.
+   - فایل نصبی **`iniki-vase-baba-debug.apk`** (امضاشده با کلید دیباگ پروژه و کاملاً قابل نصب مستقیم روی گوشی اندروید) ساخته شده و در بخش **Artifacts** همان اجرا برای دانلود قرار می‌گیرد.
+
+2. **ساخت نسخه Release امضاشده (اختیاری):**
+   اگر می‌خواهید فایل `iniki-vase-baba-release.apk` با کلید اختصاصی خودتان امضا شود، در گیت‌هاب وارد `Settings -> Secrets and variables -> Actions` شوید و این ۳ Secret را اضافه کنید:
+   - `KEYSTORE_BASE64`: خروجی Base64 فایل keystore شما (`base64 -w 0 my-upload-key.jks`)
+   - `STORE_PASSWORD`: رمز Keystore
+   - `KEY_PASSWORD`: رمز کلید `upload` (با alias برابر `upload`)
+
+3. **انتشار خودکار در GitHub Releases:**
+   با پوش کردن هر تگ نسخه (مثلاً `git tag v1.0.0 && git push origin v1.0.0`) فایل‌های APK به‌صورت خودکار در بخش **Releases** ریپازیتوری منتشر می‌شوند.
+
+---
+
+## اتصال به سرور FastAPI (رانفلر)
+
+در اپلیکیشن به تب **«کارنامه و سلامت» -> «سلامت API و سرور»** بروید:
+- به‌صورت پیش‌فرض **حالت شبیه‌ساز آفلاین بورس تهران** فعال است.
+- برای اتصال به بک‌اند FastAPI خودتان، آدرس سرور (مثلاً `https://api.yourdomain.ir`) را وارد کرده و کلید **اتصال زنده به سرور FastAPI** را روشن کنید.
