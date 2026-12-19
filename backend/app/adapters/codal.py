@@ -34,10 +34,11 @@ _CODAL_HEADERS = {
 @dataclass
 class CodalDisclosure:
     title: str
-    publish_date_fa: str
     url: str
     category: str  # MONTHLY_SALES | FINANCIAL | DISCLOSURE_A | CLARIFICATION | DENIAL | OTHER
     sentiment: str  # POSITIVE | NEGATIVE | NEUTRAL
+    publish_date_fa: str = ""
+    published_at: str = ""
 
 
 def classify_codal_letter(title: str) -> tuple[str, str]:
@@ -146,6 +147,7 @@ class CodalAdapter:
                             url=full_url,
                             category=cat,
                             sentiment=sent,
+                            published_at=str(letter.get("PublishDateTime") or ""),
                         )
                     )
                 return results

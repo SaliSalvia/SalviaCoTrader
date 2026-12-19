@@ -15,10 +15,10 @@
     @com.squareup.moshi.* <methods>;
 }
 -keep @com.squareup.moshi.JsonClass class * { *; }
--keep class com.example.data.remote.** { *; }
--keep class com.example.data.model.** { *; }
+-keep class com.salisalvia.bourseintel.data.remote.** { *; }
+-keep class com.salisalvia.bourseintel.data.model.** { *; }
 
 # Room entities & DAOs
--keep class com.example.data.local.** { *; }
+-keep class com.salisalvia.bourseintel.data.local.** { *; }
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**

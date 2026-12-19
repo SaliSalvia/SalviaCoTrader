@@ -56,7 +56,7 @@ def verify_and_cluster_news(
         if matched_cluster is not None:
             matched_cluster["count"] += 1
             matched_cluster["tokens"] |= tokens
-            if raw.is_credible_media:
+            if raw.is_credible:
                 matched_cluster["is_credible"] = True
         else:
             clusters.append(
@@ -66,7 +66,7 @@ def verify_and_cluster_news(
                     "url": raw.url,
                     "tokens": tokens,
                     "count": 1,
-                    "is_credible": raw.is_credible_media,
+                    "is_credible": raw.is_credible,
                 }
             )
 
@@ -77,8 +77,9 @@ def verify_and_cluster_news(
 
     verified_items: List[NewsRumorItem] = []
 
-    # Add up to 2 recent official Codal disclosures first
-    for d in codal_disclosures[:2]:
+    # Add up to 2 recent official Codal disclosures first (denials are reflected by
+    # flagging the matching rumor cluster as CONTRADICTED instead of as a separate item)
+    for d in [x for x in codal_disclosures if x.category != "DENIAL"][:2]:
         verified_items.append(
             NewsRumorItem(
                 title=d.title,

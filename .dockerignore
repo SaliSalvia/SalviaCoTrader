@@ -5,7 +5,6 @@
 .gradle
 .idea
 .vscode
-.aistudio
 .env
 .env.*
 backend/.env
@@ -15,7 +14,6 @@ backend/.env.*
 app
 gradle
 build
-public
 build.gradle.kts
 settings.gradle.kts
 gradle.properties
@@ -26,7 +24,6 @@ debug.keystore.base64
 *.jks
 *.apk
 *.aab
-metadata.json
 
 # Docs & backend dev artifacts
 README.md
