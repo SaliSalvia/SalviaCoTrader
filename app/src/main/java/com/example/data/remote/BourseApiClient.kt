@@ -174,6 +174,12 @@ class FastApiClientFactory {
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    // Dedicated SSE client: live Runflare scan hits Codal with >=2.6s anti-block delays
+    private val sseOkHttpClient: OkHttpClient = okHttpClient.newBuilder()
+        .readTimeout(90, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
     fun normalizeBaseUrl(rawUrl: String): String? {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return null
@@ -212,7 +218,7 @@ class FastApiClientFactory {
             .header("Accept", "text/event-stream")
             .build()
 
-        okHttpClient.newCall(request).execute().use { response ->
+        sseOkHttpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 emit(HotPicksSseEvent.Error("خطا در اتصال به سرور FastAPI (کد ${response.code})"))
                 return@flow
@@ -229,6 +235,12 @@ class FastApiClientFactory {
                 while (reader.readLine().also { line = it } != null) {
                     val trimmed = line?.trim().orEmpty()
                     when {
+                        trimmed.isEmpty() -> {
+                            currentEvent = ""
+                        }
+                        trimmed.startsWith(":") -> {
+                            // SSE heartbeat comment — ignore
+                        }
                         trimmed.startsWith("event:") -> {
                             currentEvent = trimmed.removePrefix("event:").trim()
                         }

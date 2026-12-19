@@ -1,0 +1,43 @@
+# Exclude Android project, VCS, caches, and secrets from Docker build context
+.git
+.github
+.gitignore
+.gradle
+.idea
+.vscode
+.aistudio
+.env
+.env.*
+backend/.env
+backend/.env.*
+
+# Android / Gradle sources (not needed in FastAPI container)
+app
+gradle
+build
+public
+build.gradle.kts
+settings.gradle.kts
+gradle.properties
+gradlew
+gradlew.bat
+debug.keystore
+debug.keystore.base64
+*.jks
+*.apk
+*.aab
+metadata.json
+
+# Docs & backend dev artifacts
+README.md
+DEPLOY_RUNFLARE.md
+docker-compose.yml
+backend/tests
+backend/data
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.gz

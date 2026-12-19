@@ -1,0 +1,231 @@
+"""Pydantic schemas aligned 1:1 with System Design Document v2.1 and Android DTOs."""
+from __future__ import annotations
+
+from typing import List, Literal, Optional
+from pydantic import BaseModel, Field
+
+
+NewsTier = Literal["OFFICIAL_CODAL", "CREDIBLE_MEDIA", "UNVERIFIED_RUMOR", "CONTRADICTED"]
+ImpactDir = Literal["POSITIVE", "NEGATIVE", "NEUTRAL"]
+MarketType = Literal["BOURSE", "FARABOURSE", "ETF", "FUND"]
+RiskLevel = Literal["LOW", "MEDIUM", "HIGH"]
+SafetyBadge = Literal["STRONG_CONVERGENCE", "CAUTION_BEST_AVAILABLE"]
+ProviderStatus = Literal["CONNECTED", "DELAYED", "RATE_LIMITED", "FAILED"]
+BuyerAction = Literal["BUY_NOW", "SCALE_IN", "BUY_PULLBACK", "WAIT", "AVOID"]
+HolderAction = Literal["HOLD_SHORT", "HOLD_MEDIUM", "SCALE_IN_SAFE", "PARTIAL_SELL", "EXIT_FAST"]
+
+
+class CodalEvidence(BaseModel):
+    summary: str
+    codal_url: str = "https://codal.ir"
+
+
+class NewsRumorItem(BaseModel):
+    title: str
+    tier: NewsTier
+    impact: ImpactDir
+    url: str = "https://codal.ir"
+    corroboration_count: int = 1
+
+
+class EvidenceBundle(BaseModel):
+    technical_summary: str
+    orderbook_flow_summary: str
+    fundamental_codal: CodalEvidence
+    news_and_rumors: List[NewsRumorItem] = Field(default_factory=list)
+    invalidation_and_risk: str
+
+
+class HealthProviderDto(BaseModel):
+    provider_id: str
+    status: ProviderStatus
+    latency_ms: Optional[int] = None
+    daily_quota_used: int = 0
+    last_error: Optional[str] = None
+
+
+class SystemHealthDto(BaseModel):
+    status: str = "ok"
+    disk_free_gb: float = 0.0
+    providers: List[HealthProviderDto] = Field(default_factory=list)
+    checked_at_utc: str
+
+
+class AddPortfolioLotRequest(BaseModel):
+    ins_code: str = Field(..., min_length=1, max_length=64)
+    ticker: str = Field(..., min_length=1, max_length=40)
+    company_name: str = Field(..., min_length=1, max_length=160)
+    quantity: int = Field(..., gt=0, le=10_000_000_000)
+    buy_price_rial: int = Field(..., gt=0, le=10_000_000_000)
+    notes: Optional[str] = Field(default=None, max_length=400)
+
+
+class PortfolioLotDto(BaseModel):
+    id: int
+    ins_code: str
+    ticker: str
+    company_name: str
+    quantity: int
+    buy_price_rial: int
+    fee_paid_rial: int
+    buy_date_utc: str
+    notes: Optional[str] = None
+
+
+class PortfolioHoldingDto(BaseModel):
+    ins_code: str
+    ticker: str
+    company_name: str
+    quantity: int
+    avg_buy_price_rial: int
+    current_price_rial: int
+    current_value_rial: int
+    break_even_price_rial: int
+    net_pnl_rial: int
+    net_pnl_pct: float
+    paid_fees_rial: int
+    action_code: HolderAction
+    averaging_down_locked: bool
+    evidence: EvidenceBundle
+
+
+class PortfolioSummaryResponse(BaseModel):
+    total_value_rial: int
+    total_invested_rial: int
+    total_net_pnl_rial: int
+    total_net_pnl_pct: float
+    weekly_commissions_paid_rial: int
+    holdings: List[PortfolioHoldingDto] = Field(default_factory=list)
+    lots: List[PortfolioLotDto] = Field(default_factory=list)
+
+
+class InstrumentSearchItem(BaseModel):
+    ins_code: str
+    isin: Optional[str] = None
+    ticker: str
+    company_name: str
+    market_type: MarketType
+    sector_name: Optional[str] = None
+    current_price_rial: Optional[int] = None
+    daily_change_pct: Optional[float] = None
+
+
+class Metrics3D(BaseModel):
+    data_quality_pct: int = Field(..., ge=0, le=100)
+    confluence_score: int = Field(..., ge=0, le=100)
+    risk_level: RiskLevel
+    risk_per_trade_pct: float = 1.0
+
+
+class BuyerCard(BaseModel):
+    action_code: BuyerAction
+    entry_zone_rial: List[int]
+    step1_pct: int
+    step2_pct: int
+    stop_loss_rial: int
+    target_rial: int
+    net_expected_profit_pct: float
+    risk_reward_ratio: float
+    suggested_position_pct: float
+    rationale_fa: str
+    guardrail_note_fa: Optional[str] = None
+    evidence: EvidenceBundle
+
+
+class HolderCard(BaseModel):
+    is_owned: bool
+    quantity: int
+    avg_buy_price_rial: int
+    break_even_price_rial: int
+    net_pnl_rial: int
+    net_pnl_pct: float
+    action_code: HolderAction
+    trailing_stop_rial: int
+    averaging_down_locked: bool
+    averaging_down_warning_fa: Optional[str] = None
+    rationale_fa: str
+    evidence: EvidenceBundle
+
+
+class SymbolAnalysisResponse(BaseModel):
+    ins_code: str
+    ticker: str
+    company_name: str
+    market_type: MarketType
+    current_price_rial: int
+    daily_change_pct: float
+    metrics_3d: Metrics3D
+    buyer_card: BuyerCard
+    holder_card: HolderCard
+    score_breakdown: dict
+    technical_indicators: dict
+    generated_at_utc: str
+    data_sources: List[str] = Field(default_factory=list)
+
+
+class HotPickCardDto(BaseModel):
+    rank: int
+    ins_code: str
+    ticker: str
+    company_name: str
+    current_price_rial: int
+    confluence_score: int
+    safety_badge: SafetyBadge
+    entry_zone_rial: List[int]
+    target_rial: int
+    net_expected_profit_pct: float
+    stop_loss_rial: int
+    risk_reward_ratio: float
+    action_label_fa: str
+    short_reason_fa: str
+    evidence: EvidenceBundle
+
+
+class MarketRegimeDto(BaseModel):
+    state: str
+    title_fa: str
+    summary_fa: str
+    breadth_green_pct: float = 50.0
+
+
+class HotPicksHorizonsDto(BaseModel):
+    intraday_hours: List[HotPickCardDto] = Field(default_factory=list)
+    short_term_days: List[HotPickCardDto] = Field(default_factory=list)
+    medium_term_45d: List[HotPickCardDto] = Field(default_factory=list)
+
+
+class HotPicksFinalResultDto(BaseModel):
+    percent: int = 100
+    generated_at_utc: str
+    market_regime: MarketRegimeDto
+    horizons: HotPicksHorizonsDto
+
+
+class LedgerRecordDto(BaseModel):
+    id: str
+    source_type: str
+    ins_code: str
+    ticker: str
+    role: str
+    action_code: str
+    confluence_score: int
+    price_at_rec_rial: int
+    stop_loss_rial: Optional[int] = None
+    target_rial: Optional[int] = None
+    eval_5d_return_pct: Optional[float] = None
+    eval_20d_return_pct: Optional[float] = None
+    eval_60d_return_pct: Optional[float] = None
+    benchmark_20d_pct: Optional[float] = None
+    created_at: str
+
+
+class LedgerPerformanceResponse(BaseModel):
+    total_recommendations: int
+    evaluated_count: int
+    win_rate_pct: float
+    avg_5d_return_pct: float
+    avg_20d_return_pct: float
+    avg_60d_return_pct: float
+    tedpix_20d_benchmark_pct: float
+    alpha_vs_index_pct: float
+    records: List[LedgerRecordDto] = Field(default_factory=list)

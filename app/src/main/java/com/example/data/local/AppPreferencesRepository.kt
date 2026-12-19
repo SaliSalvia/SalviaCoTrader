@@ -18,7 +18,7 @@ private val Context.bourseDataStore: DataStore<Preferences> by preferencesDataSt
 data class AppSettings(
     val currencyUnit: CurrencyUnit = CurrencyUnit.TOMAN,
     val isLiveFastApiMode: Boolean = false,
-    val serverBaseUrl: String = "https://api.hooshyar-sarmayeh.ir",
+    val serverBaseUrl: String = "https://api.example.ir",
     val onboardingSeen: Boolean = false
 )
 
@@ -36,7 +36,7 @@ class AppPreferencesRepository(private val context: Context) {
         AppSettings(
             currencyUnit = unit,
             isLiveFastApiMode = prefs[Keys.LIVE_FASTAPI_MODE] ?: false,
-            serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: "https://api.hooshyar-sarmayeh.ir",
+            serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: "https://api.example.ir",
             onboardingSeen = prefs[Keys.ONBOARDING_SEEN] ?: false
         )
     }

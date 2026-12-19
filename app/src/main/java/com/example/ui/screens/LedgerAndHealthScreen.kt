@@ -88,6 +88,7 @@ fun LedgerAndHealthScreen(
 ) {
     var selectedSection by remember { mutableIntStateOf(0) } // 0 = Ledger, 1 = Health & Settings
     var urlInput by remember(settings.serverBaseUrl) { mutableStateOf(settings.serverBaseUrl) }
+    var urlError by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -300,8 +301,14 @@ fun LedgerAndHealthScreen(
 
                     OutlinedTextField(
                         value = urlInput,
-                        onValueChange = { urlInput = it },
+                        onValueChange = {
+                            urlInput = it
+                            urlError = null
+                        },
+                        isError = urlError != null,
+                        supportingText = urlError?.let { msg -> { Text(msg, color = RoseAccent) } },
                         label = { Text("آدرس سرور FastAPI (دامنه .ir روی رانفلر)") },
+                        placeholder = { Text("https://api.yourdomain.ir") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -324,7 +331,21 @@ fun LedgerAndHealthScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Button(
-                            onClick = { onSaveServerUrl(urlInput) },
+                            onClick = {
+                                val cleaned = urlInput.trim()
+                                if (cleaned.isEmpty() || !cleaned.contains('.')) {
+                                    urlError = "لطفاً آدرس معتبر مانند https://api.yourdomain.ir وارد کنید."
+                                } else {
+                                    val normalized = if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
+                                        cleaned
+                                    } else {
+                                        "https://$cleaned"
+                                    }
+                                    urlInput = normalized.trimEnd('/')
+                                    urlError = null
+                                    onSaveServerUrl(urlInput)
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -475,7 +496,11 @@ fun LedgerAndHealthScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "${PersianNormalizer.toPersianDigits(provider.latencyMs.toString())} ms",
+                                text = if (provider.latencyMs > 0) {
+                                    "${PersianNormalizer.toPersianDigits(provider.latencyMs.toString())} ms"
+                                } else {
+                                    "در انتظار تست"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary
                             )

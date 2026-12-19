@@ -1,0 +1,28 @@
+services:
+  bourse-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bourse-intelligence-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      - DB_PATH=/data/bourse.db
+      - PORT=8000
+      - ENVIRONMENT=production
+    volumes:
+      - bourse_data:/data
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/system/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  bourse_data:

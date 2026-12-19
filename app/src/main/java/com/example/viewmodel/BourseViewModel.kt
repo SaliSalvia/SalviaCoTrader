@@ -127,7 +127,7 @@ class BourseViewModel(application: Application) : AndroidViewModel(application) 
         SystemHealthSnapshot(
             checkedAtEpoch = System.currentTimeMillis(),
             isLiveMode = false,
-            serverUrl = "https://api.hooshyar-sarmayeh.ir",
+            serverUrl = "https://api.example.ir",
             diskFreeGb = 1.82,
             overallMessageFa = "در حال بررسی سلامت سرویس‌ها...",
             providers = emptyList()

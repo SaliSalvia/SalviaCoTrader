@@ -622,7 +622,7 @@ object TseMarketSimulator {
         seed: Int
     ): List<CandlePoint> {
         val list = mutableListOf<CandlePoint>()
-        var current = (basePrice * if (trendUp) 0.87 else 1.11).toDouble()
+        var current = basePrice * if (trendUp) 0.87 else 1.11
         val count = 32
         val target = basePrice.toDouble()
         for (i in 0 until count) {
