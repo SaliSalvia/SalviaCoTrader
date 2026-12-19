@@ -43,7 +43,7 @@ async def get_system_health() -> SystemHealthDto:
                 )
             )
 
-    # Include any additional recorded providers (e.g., gemini_worker, domestic_ai)
+    # Include any additional recorded providers (e.g., domestic_ai)
     for pid, row in sorted(by_id.items()):
         status = row.get("status") if row.get("status") in _VALID_STATUSES else "DELAYED"
         providers.append(

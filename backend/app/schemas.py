@@ -147,6 +147,39 @@ class HolderCard(BaseModel):
     evidence: EvidenceBundle
 
 
+class CandleDto(BaseModel):
+    label: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume_million: float = 0.0
+
+
+class CodalReportDto(BaseModel):
+    title: str
+    period: str = ""
+    sales_growth_pct: float = 0.0
+    date_jalali: str = ""
+    url: str = "https://codal.ir"
+
+
+class InstrumentDetailDto(BaseModel):
+    sector_name: str = ""
+    pe: Optional[float] = None
+    sector_pe: Optional[float] = None
+    rsi_14: float = 50.0
+    support_rial: int = 0
+    resistance_rial: int = 0
+    atr_stop_loss_rial: int = 0
+    volume_ratio: float = 1.0
+    buyer_power_ratio: float = 1.0
+    real_money_flow_billion_toman: float = 0.0
+    data_quality_pct: int = 80
+    candles: List[CandleDto] = Field(default_factory=list)
+    codal_reports: List[CodalReportDto] = Field(default_factory=list)
+
+
 class SymbolAnalysisResponse(BaseModel):
     ins_code: str
     ticker: str
@@ -161,6 +194,7 @@ class SymbolAnalysisResponse(BaseModel):
     technical_indicators: dict
     generated_at_utc: str
     data_sources: List[str] = Field(default_factory=list)
+    instrument: InstrumentDetailDto = Field(default_factory=InstrumentDetailDto)
 
 
 class HotPickCardDto(BaseModel):

@@ -39,6 +39,18 @@ def _env_list(key: str, default: List[str]) -> List[str]:
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
+def _env_keys(*names: str) -> List[str]:
+    """Read one or more API keys from comma-separated env vars (order kept, duplicates removed)."""
+    keys: List[str] = []
+    for name in names:
+        raw = os.getenv(name, "")
+        for item in raw.split(","):
+            value = item.strip()
+            if value and value not in keys:
+                keys.append(value)
+    return keys
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str = "Bourse Intelligence API"
@@ -84,20 +96,48 @@ class Settings:
     # Optional External Provider API Keys (Zero-key survival mode supported)
     brsapi_key: str = field(default_factory=lambda: os.getenv("BRSAPI_KEY", "").strip())
     twelvedata_key: str = field(default_factory=lambda: os.getenv("TWELVEDATA_API_KEY", "").strip())
-    exa_api_key: str = field(default_factory=lambda: os.getenv("EXA_API_KEY", "").strip())
-    tavily_api_key: str = field(default_factory=lambda: os.getenv("TAVILY_API_KEY", "").strip())
 
-    # Dual-Path AI Adapter
+    # Optional free search providers (multiple providers + multiple comma-separated keys each)
+    tavily_api_keys: List[str] = field(
+        default_factory=lambda: _env_keys("TAVILY_API_KEYS", "TAVILY_API_KEY")
+    )
+    brave_search_api_keys: List[str] = field(
+        default_factory=lambda: _env_keys("BRAVE_SEARCH_API_KEYS", "BRAVE_SEARCH_API_KEY")
+    )
+
+    # Optional free AI providers (multiple providers + multiple comma-separated keys each)
+    gemini_api_keys: List[str] = field(
+        default_factory=lambda: _env_keys("GEMINI_API_KEYS", "GEMINI_API_KEY")
+    )
+    gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip())
+    groq_api_keys: List[str] = field(
+        default_factory=lambda: _env_keys("GROQ_API_KEYS", "GROQ_API_KEY")
+    )
+    groq_model: str = field(
+        default_factory=lambda: os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    )
+
+    # Optional OpenAI-compatible relay / gateway (Cloudflare Worker or domestic gateway)
     cf_worker_url: str = field(default_factory=lambda: os.getenv("CF_WORKER_URL", "").strip().rstrip("/"))
     cf_worker_secret: str = field(default_factory=lambda: os.getenv("CF_WORKER_SECRET", "").strip())
-    gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip())
-    gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip())
-    groq_api_key: str = field(default_factory=lambda: os.getenv("GROQ_API_KEY", "").strip())
+    ai_model: str = field(default_factory=lambda: os.getenv("AI_MODEL", "gpt-4o-mini").strip())
     domestic_ai_base_url: str = field(
         default_factory=lambda: os.getenv("DOMESTIC_AI_BASE_URL", "").strip().rstrip("/")
     )
-    domestic_ai_api_key: str = field(default_factory=lambda: os.getenv("DOMESTIC_AI_API_KEY", "").strip())
+    domestic_ai_api_keys: List[str] = field(
+        default_factory=lambda: _env_keys("DOMESTIC_AI_API_KEYS", "DOMESTIC_AI_API_KEY")
+    )
     domestic_ai_model: str = field(default_factory=lambda: os.getenv("DOMESTIC_AI_MODEL", "gpt-4o-mini").strip())
+
+    @property
+    def tavily_api_key(self) -> str:
+        """Backward-compatible first Tavily key."""
+        return self.tavily_api_keys[0] if self.tavily_api_keys else ""
+
+    @property
+    def domestic_ai_api_key(self) -> str:
+        """Backward-compatible first OpenAI-compatible gateway key."""
+        return self.domestic_ai_api_keys[0] if self.domestic_ai_api_keys else ""
 
     # Notifications & Backups (Bale Messenger Bot)
     bale_bot_token: str = field(default_factory=lambda: os.getenv("BALE_BOT_TOKEN", "").strip())

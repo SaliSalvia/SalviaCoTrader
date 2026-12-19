@@ -16,8 +16,11 @@
 local.properties
 .env
 debug.keystore
-.android-preview/
-.build-outputs/
 release-apks/
 *.jks
+dist/
+my-upload-key.jks
 
+# Python
+__pycache__/
+*.pyc

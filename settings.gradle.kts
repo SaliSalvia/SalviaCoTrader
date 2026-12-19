@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "BourseIntelligence"
+rootProject.name = "SalviaCoTrader"
 
 include(":app")

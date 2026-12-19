@@ -17,7 +17,12 @@ from ..engines.decision import evaluate_dual_role_analysis
 from ..engines.fundamental import evaluate_fundamentals
 from ..engines.rumor_verifier import verify_and_cluster_news
 from ..engines.technical import analyze_technicals
-from ..schemas import SymbolAnalysisResponse
+from ..schemas import (
+    CandleDto,
+    CodalReportDto,
+    InstrumentDetailDto,
+    SymbolAnalysisResponse,
+)
 from ..utils import stable_hash, utc_now_iso
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
@@ -108,6 +113,41 @@ async def analyze_symbol(
         news=verified_news,
         macro_score=macro_score,
         owned_lots=owned_lots,
+    )
+
+    response.instrument = InstrumentDetailDto(
+        sector_name=snapshot.sector_name or "",
+        pe=snapshot.pe,
+        sector_pe=sector_pe,
+        rsi_14=round(tech.rsi_14, 2),
+        support_rial=tech.support_rial,
+        resistance_rial=tech.resistance_rial,
+        atr_stop_loss_rial=tech.atr_stop_loss_rial,
+        volume_ratio=round(snapshot.volume_ratio, 2),
+        buyer_power_ratio=round(snapshot.buyer_power_ratio, 2),
+        real_money_flow_billion_toman=round(snapshot.real_money_flow_billion_toman, 2),
+        data_quality_pct=tech.data_quality_pct,
+        candles=[
+            CandleDto(
+                label=str(b.date_int),
+                open=round(b.open, 1),
+                high=round(b.high, 1),
+                low=round(b.low, 1),
+                close=round(b.close, 1),
+                volume_million=round(b.volume / 1_000_000.0, 2),
+            )
+            for b in bars[-60:]
+        ],
+        codal_reports=[
+            CodalReportDto(
+                title=d.title,
+                period=d.publish_date_fa or d.published_at,
+                sales_growth_pct=0.0,
+                date_jalali=d.publish_date_fa or d.published_at,
+                url=d.url,
+            )
+            for d in disclosures[:6]
+        ],
     )
 
     set_cached_analysis(

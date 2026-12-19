@@ -1,0 +1,587 @@
+package com.salisalvia.bourseintel.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.salisalvia.bourseintel.data.local.AppSettings
+import com.salisalvia.bourseintel.data.model.LedgerPerformanceSummary
+import com.salisalvia.bourseintel.data.model.ProviderStatus
+import com.salisalvia.bourseintel.data.model.SystemHealthSnapshot
+import com.salisalvia.bourseintel.ui.components.Glass3DCard
+import com.salisalvia.bourseintel.ui.components.MetricKeyValueBox
+import com.salisalvia.bourseintel.ui.components.StatusPillBadge
+import com.salisalvia.bourseintel.ui.components.pnlColor
+import com.salisalvia.bourseintel.ui.theme.CyanAccent
+import com.salisalvia.bourseintel.ui.theme.CyanBright
+import com.salisalvia.bourseintel.ui.theme.CyanContainer
+import com.salisalvia.bourseintel.ui.theme.DeepNavyBg
+import com.salisalvia.bourseintel.ui.theme.EmeraldAccent
+import com.salisalvia.bourseintel.ui.theme.GlassBorderSubtle
+import com.salisalvia.bourseintel.ui.theme.GoldAccent
+import com.salisalvia.bourseintel.ui.theme.GoldBright
+import com.salisalvia.bourseintel.ui.theme.GoldContainer
+import com.salisalvia.bourseintel.ui.theme.RoseAccent
+import com.salisalvia.bourseintel.ui.theme.TextMuted
+import com.salisalvia.bourseintel.ui.theme.TextPrimary
+import com.salisalvia.bourseintel.ui.theme.TextSecondary
+import com.salisalvia.bourseintel.util.CurrencyFormatter
+import com.salisalvia.bourseintel.util.CurrencyUnit
+import com.salisalvia.bourseintel.util.PersianNormalizer
+
+@Composable
+fun LedgerAndHealthScreen(
+    ledger: LedgerPerformanceSummary,
+    health: SystemHealthSnapshot,
+    settings: AppSettings,
+    isCheckingHealth: Boolean,
+    onToggleCurrencyUnit: () -> Unit,
+    onToggleLiveFastApi: (Boolean) -> Unit,
+    onSaveServerUrl: (String) -> Unit,
+    onRefreshHealth: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedSection by remember { mutableIntStateOf(0) } // 0 = Ledger, 1 = Health & Settings
+    var urlInput by remember(settings.serverBaseUrl) { mutableStateOf(settings.serverBaseUrl) }
+    var urlError by remember { mutableStateOf<String?>(null) }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Two-Segment Switcher
+        item(key = "section_switcher") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SectionTabChip(
+                    title = "کارنامه واقعی لجر",
+                    selected = selectedSection == 0,
+                    onClick = { selectedSection = 0 },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tab_ledger_section")
+                )
+                SectionTabChip(
+                    title = "سلامت API و سرور",
+                    selected = selectedSection == 1,
+                    onClick = { selectedSection = 1 },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tab_health_section")
+                )
+            }
+        }
+
+        if (selectedSection == 0) {
+            if (ledger.noticeFa != null) {
+                item(key = "ledger_live_notice") {
+                    Glass3DCard(rimColor = RoseAccent) {
+                        Text(
+                            text = "داده زنده کارنامه در دسترس نیست",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = RoseAccent,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = ledger.noticeFa,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+            // Ledger Overview Card (5/20/60-day vs TEDPIX)
+            item(key = "ledger_summary_card") {
+                Glass3DCard(
+                    rimColor = EmeraldAccent,
+                    modifier = Modifier.testTag("ledger_summary_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "سنجش اعتبار واقعی پیشنهادات",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        StatusPillBadge(
+                            text = "نرخ موفقیت: ${CurrencyFormatter.formatPercent(ledger.winRatePct, false)}",
+                            accentColor = EmeraldAccent
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "مقایسه عملکرد پیشنهادات ثبت‌شده سیستم در بازه‌های ۵، ۲۰ و ۶۰ روزه در برابر بازدهی شاخص کل (TEDPIX).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MetricKeyValueBox(
+                            label = "میانگین ۵ روزه",
+                            value = CurrencyFormatter.formatPercent(ledger.avg5dReturnPct),
+                            valueColor = pnlColor(ledger.avg5dReturnPct),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricKeyValueBox(
+                            label = "میانگین ۲۰ روزه",
+                            value = CurrencyFormatter.formatPercent(ledger.avg20dReturnPct),
+                            valueColor = pnlColor(ledger.avg20dReturnPct),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricKeyValueBox(
+                            label = "میانگین ۶۰ روزه",
+                            value = CurrencyFormatter.formatPercent(ledger.avg60dReturnPct),
+                            valueColor = pnlColor(ledger.avg60dReturnPct),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MetricKeyValueBox(
+                            label = "شاخص کل (۲۰ روزه)",
+                            value = CurrencyFormatter.formatPercent(ledger.tedpix20dBenchmarkPct),
+                            valueColor = CyanBright,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricKeyValueBox(
+                            label = "آلفای سیستم نسبت به شاخص",
+                            value = CurrencyFormatter.formatPercent(ledger.alphaVsIndexPct),
+                            valueColor = EmeraldAccent,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            if (settings.isLiveFastApiMode && ledger.records.isEmpty() && ledger.noticeFa == null) {
+                item(key = "ledger_empty_live") {
+                    Glass3DCard(rimColor = CyanAccent) {
+                        Text(
+                            text = "هنوز پیشنهادی در سرور FastAPI ثبت نشده است.",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = CyanBright,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "پس از اولین اسکن زنده یا تحلیل تک‌سهم روی سرور، کارنامه ۵/۲۰/۶۰ روزه اینجا پر می‌شود.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            }
+
+            items(ledger.records, key = { it.id }) { rec ->
+                Glass3DCard(rimColor = pnlColor(rec.eval20dPct).copy(alpha = 0.45f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "${rec.ticker} • ${rec.actionLabelFa}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${rec.sourceLabelFa} • ثبت در ${rec.dateJalali}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                        }
+                        StatusPillBadge(
+                            text = "امتیاز ${PersianNormalizer.toPersianDigits(rec.confluenceScore.toString())}",
+                            accentColor = if (rec.confluenceScore >= 75) EmeraldAccent else GoldAccent
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MetricKeyValueBox(
+                            label = "۵ روزه",
+                            value = CurrencyFormatter.formatPercent(rec.eval5dPct),
+                            valueColor = pnlColor(rec.eval5dPct),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricKeyValueBox(
+                            label = "۲۰ روزه",
+                            value = CurrencyFormatter.formatPercent(rec.eval20dPct),
+                            valueColor = pnlColor(rec.eval20dPct),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricKeyValueBox(
+                            label = "۶۰ روزه",
+                            value = CurrencyFormatter.formatPercent(rec.eval60dPct),
+                            valueColor = pnlColor(rec.eval60dPct),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        } else {
+            // Settings & Backend Mode Card
+            item(key = "connection_settings_card") {
+                Glass3DCard(
+                    rimColor = if (settings.isLiveFastApiMode) EmeraldAccent else GoldAccent,
+                    modifier = Modifier.testTag("connection_settings_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (settings.isLiveFastApiMode) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                contentDescription = null,
+                                tint = if (settings.isLiveFastApiMode) EmeraldAccent else GoldBright,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "حالت اتصال بک‌اند",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = if (settings.isLiveFastApiMode) {
+                                        "اتصال زنده؛ فقط داده واقعی سرور نمایش داده می‌شود"
+                                    } else {
+                                        "حالت شبیه‌ساز آفلاین بورس تهران (پیش‌فرض)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (settings.isLiveFastApiMode) EmeraldAccent else GoldBright
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = settings.isLiveFastApiMode,
+                            onCheckedChange = onToggleLiveFastApi,
+                            modifier = Modifier.testTag("live_fastapi_toggle"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = DeepNavyBg,
+                                checkedTrackColor = EmeraldAccent
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = {
+                            urlInput = it
+                            urlError = null
+                        },
+                        isError = urlError != null,
+                        supportingText = urlError?.let { msg -> { Text(msg, color = RoseAccent) } },
+                        label = { Text("آدرس سرور FastAPI (دامنه .ir روی رانفلر)") },
+                        placeholder = { Text("https://api.yourdomain.ir") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("server_url_input"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CyanAccent,
+                            unfocusedBorderColor = GlassBorderSubtle,
+                            focusedContainerColor = DeepNavyBg,
+                            unfocusedContainerColor = DeepNavyBg,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        )
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val cleaned = urlInput.trim()
+                                if (cleaned.isEmpty() || !cleaned.contains('.')) {
+                                    urlError = "لطفاً آدرس معتبر مانند https://api.yourdomain.ir وارد کنید."
+                                } else {
+                                    val normalized = if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
+                                        cleaned
+                                    } else {
+                                        "https://$cleaned"
+                                    }
+                                    urlInput = normalized.trimEnd('/')
+                                    urlError = null
+                                    onSaveServerUrl(urlInput)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("save_server_url_btn"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CyanAccent,
+                                contentColor = DeepNavyBg
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ذخیره و تست", fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = onToggleCurrencyUnit,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_unit_toggle_btn"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "واحد: ${if (settings.currencyUnit == CurrencyUnit.TOMAN) "تومان" else "ریال"}",
+                                color = GoldBright,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // System Health Diagnostics Header
+            item(key = "health_overview_card") {
+                Glass3DCard(rimColor = CyanAccent) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "سلامت سرویس‌های داده و هوش مصنوعی",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = health.overallMessageFa,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onRefreshHealth,
+                            enabled = !isCheckingHealth,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("test_health_btn"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.6f))
+                        ) {
+                            if (isCheckingHealth) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = CyanAccent
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "تست سلامت سرویس‌ها",
+                                    tint = CyanAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("تست سلامت", color = CyanAccent, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Storage,
+                            contentDescription = null,
+                            tint = EmeraldAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "فضای آزاد دیسک کانتینر (SQLite WAL): ${PersianNormalizer.toPersianDigits(String.format("%.2f", health.diskFreeGb))} گیگابایت",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = EmeraldAccent
+                        )
+                    }
+                }
+            }
+
+            items(health.providers, key = { it.id }) { provider ->
+                val statusColor = when (provider.status) {
+                    ProviderStatus.CONNECTED -> EmeraldAccent
+                    ProviderStatus.DELAYED -> GoldAccent
+                    ProviderStatus.RATE_LIMITED -> GoldAccent
+                    ProviderStatus.FAILED -> RoseAccent
+                }
+                Glass3DCard(rimColor = statusColor.copy(alpha = 0.5f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor)
+                            )
+                            Column {
+                                Text(
+                                    text = provider.nameFa,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = provider.roleFa,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = provider.status.labelFa,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = statusColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (provider.latencyMs > 0) {
+                                    "${PersianNormalizer.toPersianDigits(provider.latencyMs.toString())} ms"
+                                } else {
+                                    "در انتظار تست"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = provider.quotaInfoFa,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanBright
+                    )
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun SectionTabChip(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) CyanContainer else DeepNavyBg.copy(alpha = 0.7f))
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) CyanAccent else GlassBorderSubtle,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (selected) CyanBright else TextSecondary,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+}
