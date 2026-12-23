@@ -21,3 +21,7 @@ debug.keystore
 release-apks/
 *.jks
 
+
+# Python bytecode
+__pycache__/
+*.py[cod]

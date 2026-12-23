@@ -65,6 +65,7 @@ import com.example.ui.components.MetricKeyValueBox
 import com.example.ui.components.StatusPillBadge
 import com.example.ui.components.pnlColor
 import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.CyanBright
 import com.example.ui.theme.DeepNavyBg
 import com.example.ui.theme.EmeraldAccent
 import com.example.ui.theme.GoldAccent
@@ -77,6 +78,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.util.CurrencyFormatter
 import com.example.util.CurrencyUnit
+import com.example.util.JalaliCalendar
 import com.example.util.PersianNormalizer
 
 @Composable
@@ -141,6 +143,21 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted
                     )
+                    Text(
+                        text = "منبع داده: سرور FastAPI" + (summary.generatedAtEpoch?.let {
+                            " • آخرین به‌روزرسانی: ${JalaliCalendar.formatEpochToJalaliDateTime(it)}"
+                        } ?: ""),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanBright
+                    )
+                    if (summary.dataNoteFa != null) {
+                        Text(
+                            text = summary.dataNoteFa,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (summary.dataNoteFa.contains("خطا")) RoseAccent else GoldBright,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
                 OutlinedButton(
                     onClick = onQuickAddHolding,
@@ -167,16 +184,20 @@ fun DashboardScreen(
             item(key = "empty_holdings") {
                 Glass3DCard(rimColor = CyanAccent.copy(alpha = 0.4f)) {
                     Text(
-                        text = "هنوز سهمی در سبد شما ثبت نشده است",
+                        text = "هنوز داده‌ای ثبت نشده",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "پله‌های خرید خود را اضافه کنید تا نقطه سربه‌سر (با ۱.۲۵٪ کارمزد) و هشدار ضدضرر به‌صورت خودکار محاسبه شود.",
+                        text = if (summary.dataNoteFa != null && summary.dataNoteFa.contains("خطا")) {
+                            summary.dataNoteFa
+                        } else {
+                            "پله‌های خرید خود را اضافه کنید تا در سرور ذخیره شود و نقطه سربه‌سر (با ۱.۲۵٪ کارمزد) و حد ضرر آن محاسبه گردد."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
+                        color = if (summary.dataNoteFa != null && summary.dataNoteFa.contains("خطا")) RoseAccent else TextSecondary
                     )
                 }
             }
@@ -591,31 +612,69 @@ private fun FatherHoldingActionCard(
             }
 
             Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = CurrencyFormatter.formatPrice(holding.currentPriceRial, unit),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Surface(
-                    color = pnlClr.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
+                if (holding.priceAvailable) {
                     Text(
-                        text = "خالص: ${CurrencyFormatter.formatPercent(holding.netPnlPct)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = pnlClr,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        text = CurrencyFormatter.formatPrice(holding.currentPriceRial, unit),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
                     )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Surface(
+                        color = pnlClr.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "خالص: ${CurrencyFormatter.formatPercent(holding.netPnlPct)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = pnlClr,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "قیمت در دسترس نیست",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = GoldBright,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Surface(
+                        color = GoldAccent.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "بازده: —",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = GoldBright,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        if (holding.averagingDownLocked) {
+        if (!holding.priceAvailable) {
+            Surface(
+                color = GoldContainer,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = holding.priceUnavailableReasonFa
+                        ?: "قیمت لحظه‌ای این نماد از سرور در دسترس نیست؛ این سهم در جمع کل لحاظ نشد.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = GoldBright,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        } else if (holding.averagingDownLocked) {
             Surface(
                 color = RoseContainer,
                 shape = RoundedCornerShape(12.dp),
@@ -662,7 +721,7 @@ private fun FatherHoldingActionCard(
             )
             MetricKeyValueBox(
                 label = "ارزش فعلی دارایی",
-                value = CurrencyFormatter.formatCompactMoney(holding.currentValueRial, unit),
+                value = if (holding.priceAvailable) CurrencyFormatter.formatCompactMoney(holding.currentValueRial, unit) else "—",
                 valueColor = TextPrimary,
                 modifier = Modifier.weight(1f)
             )

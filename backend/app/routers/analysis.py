@@ -67,9 +67,10 @@ async def analyze_symbol(
         and s.pe is not None
         and 0.5 < s.pe < 60.0
     ]
-    sector_pe = round(sum(sector_pes) / float(len(sector_pes)), 2) if len(sector_pes) >= 3 else 7.2
+    # Fewer than 3 industry peers -> honest None (never a default 7.2)
+    sector_pe = round(sum(sector_pes) / float(len(sector_pes)), 2) if len(sector_pes) >= 3 else None
 
-    price = max(snapshot.last_price_rial, snapshot.close_price_rial, 1)
+    price = snapshot.last_price_rial if snapshot.last_price_rial > 0 else max(snapshot.close_price_rial, 1)
     bars, disclosures, raw_news, macro = await asyncio.gather(
         tsetmc.fetch_daily_history(clean_code, days=120),
         codal.fetch_recent_disclosures(snapshot.ticker, limit=8),

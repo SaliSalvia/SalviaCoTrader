@@ -2,13 +2,15 @@
 
 Cascade order:
   1. Primary:   cdn.tsetmc.com JSON API (marketwatch, closing price, client type, daily history)
-  2. Fallback1: webgw.tse.ir (by ISIN) / fallback metadata
-  3. Fallback2: BrsApi.ir (when BRSAPI_KEY is configured — also supports intraday 2m candles)
+  2. Fallback1: BrsApi.ir (when BRSAPI_KEY is configured — also supports margin/FX macro)
 
 All responses are TTL-cached to stay friendly to TSETMC and fit comfortably in 2.5 GB RAM.
+A single shared httpx.AsyncClient is injected by the app lifespan; a global >= 0.5s spacing
+lock protects cdn.tsetmc.com from bursts. Missing data stays None (never a fake default).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -18,8 +20,8 @@ import httpx
 from cachetools import TTLCache
 
 from ..config import get_settings
-from ..db import record_provider_health, upsert_instruments
-from ..utils import normalize_persian, safe_div
+from ..db import get_recent_volume_rows, record_provider_health, upsert_instruments
+from ..utils import average_prior_volume, normalize_persian, safe_div
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,9 @@ class CandleBar:
     low: float
     close: float
     volume: float
+    # Last traded price (pDrCotVal). Daily technical analysis uses `close` (pClosing);
+    # intraday alerts use the live last trade from MarketSnapshot.last_price_rial.
+    last_price: float = 0.0
 
 
 @dataclass
@@ -71,21 +76,31 @@ class MarketSnapshot:
     is_halted: bool = False
     is_buy_queue_locked: bool = False
     is_sell_queue_locked: bool = False
-    # Individual (حقیقی) vs Legal (حقوقی) flow
+    # False when the upstream source cannot report queue state (e.g. BrsApi)
+    queue_status_known: bool = True
+    # Individual (حقیقی) vs Legal (حقوقی) flow — None until enriched from a real source
     buy_i_count: int = 0
     buy_i_vol: int = 0
     sell_i_count: int = 0
     sell_i_vol: int = 0
-    buyer_power_ratio: float = 1.0
-    real_money_flow_billion_toman: float = 0.0
-    avg_monthly_volume: float = 0.0
+    buyer_power_ratio: Optional[float] = None
+    real_money_flow_billion_toman: Optional[float] = None
+    # Average volume of the 20 trading days before `data_date` (from market_history)
+    avg_volume_20d: Optional[float] = None
+    # Last trading day (TSETMC dEven) of the snapshot
+    data_date: Optional[int] = None
     source_used: str = "tsetmc"
     extra: Dict[str, Any] = field(default_factory=dict)
 
     @property
-    def volume_ratio(self) -> float:
-        base = self.avg_monthly_volume or float(self.base_volume) or 1.0
-        return round(safe_div(float(self.volume), base, 1.0), 2)
+    def volume_ratio(self) -> Optional[float]:
+        """Today's volume divided by the 20-day average volume (None when unknown).
+
+        Never divides by `base_volume` and never returns a fabricated 1.0.
+        """
+        if self.avg_volume_20d is None or self.avg_volume_20d <= 0 or self.volume <= 0:
+            return None
+        return round(float(self.volume) / float(self.avg_volume_20d), 2)
 
 
 def _infer_market_type(market_code: str, ticker: str, company_name: str) -> str:
@@ -98,27 +113,41 @@ def _infer_market_type(market_code: str, ticker: str, company_name: str) -> str:
 
 
 class TsetmcAdapter:
-    def __init__(self) -> None:
+    def __init__(self, client: Optional[httpx.AsyncClient] = None) -> None:
         settings = get_settings()
         self._timeout = settings.http_timeout_sec
+        self._client = client
+        self._min_interval = max(0.0, settings.tsetmc_min_interval_sec)
+        self._rate_lock = asyncio.Lock()
+        self._last_request_ts = 0.0
         self._market_cache: TTLCache = TTLCache(maxsize=2, ttl=settings.market_cache_ttl_sec)
         self._history_cache: TTLCache = TTLCache(maxsize=200, ttl=1800)
         self._client_type_cache: TTLCache = TTLCache(maxsize=200, ttl=settings.market_cache_ttl_sec)
 
     async def _get_json(self, url: str, provider_id: str) -> Optional[Any]:
         t0 = time.perf_counter()
+        if "cdn.tsetmc.com" in url:
+            # Global minimum spacing between requests to the TSETMC CDN host
+            async with self._rate_lock:
+                elapsed = time.monotonic() - self._last_request_ts
+                if elapsed < self._min_interval:
+                    await asyncio.sleep(self._min_interval - elapsed)
+                self._last_request_ts = time.monotonic()
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout, headers=_DEFAULT_HEADERS, follow_redirects=True
-            ) as client:
-                resp = await client.get(url)
-                latency_ms = int((time.perf_counter() - t0) * 1000)
-                if resp.status_code == 200:
-                    record_provider_health(provider_id, "CONNECTED", latency_ms, increment_quota=1)
-                    return resp.json()
-                status = "RATE_LIMITED" if resp.status_code == 429 else "DELAYED"
-                record_provider_health(provider_id, status, latency_ms, error=f"HTTP {resp.status_code}")
-                return None
+            if self._client is not None:
+                resp = await self._client.get(url, headers=_DEFAULT_HEADERS, timeout=self._timeout)
+            else:
+                async with httpx.AsyncClient(
+                    timeout=self._timeout, headers=_DEFAULT_HEADERS, follow_redirects=True
+                ) as client:
+                    resp = await client.get(url)
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            if resp.status_code == 200:
+                record_provider_health(provider_id, "CONNECTED", latency_ms, increment_quota=1)
+                return resp.json()
+            status = "RATE_LIMITED" if resp.status_code == 429 else "DELAYED"
+            record_provider_health(provider_id, status, latency_ms, error=f"HTTP {resp.status_code}")
+            return None
         except Exception as exc:
             latency_ms = int((time.perf_counter() - t0) * 1000)
             logger.warning("Provider %s failed for %s: %s", provider_id, url.split("?", 1)[0], exc)
@@ -135,6 +164,7 @@ class TsetmcAdapter:
             snapshots = await self._fetch_from_brsapi_market()
 
         if snapshots:
+            self._attach_volume_ratios(snapshots)
             self._market_cache["watch"] = snapshots
             upsert_instruments(
                 [
@@ -151,6 +181,19 @@ class TsetmcAdapter:
                 ]
             )
         return snapshots
+
+    @staticmethod
+    def _attach_volume_ratios(snapshots: List[MarketSnapshot]) -> None:
+        """Attach avg_volume_20d from market_history (previous 20 trading days)."""
+        try:
+            volume_rows = get_recent_volume_rows(per_symbol_rows=21)
+        except Exception as exc:  # DB enrichment must never break the live watch
+            logger.warning("Volume history lookup failed: %s", exc)
+            return
+        for snap in snapshots:
+            rows = volume_rows.get(snap.ins_code) or []
+            avg_vol = average_prior_volume(rows, snap.data_date, lookback=20)
+            snap.avg_volume_20d = avg_vol
 
     async def _fetch_from_tsetmc_cdn(self) -> List[MarketSnapshot]:
         url = "https://cdn.tsetmc.com/api/ClosingPrice/GetMarketWatch?market=0&industrialGroup=&paperTypes%5B0%5D=1&paperTypes%5B1%5D=2&paperTypes%5B2%5D=8&showTraded=false&withBestLimits=true&hEven=0&RefID=0"
@@ -169,7 +212,8 @@ class TsetmcAdapter:
                 last_p = int(row.get("pdv") or row.get("pcl") or 0)
                 close_p = int(row.get("pcl") or last_p)
                 prev_p = int(row.get("py") or close_p or 1)
-                change_pct = round(safe_div((close_p - prev_p) * 100.0, float(prev_p), 0.0), 2)
+                last_for_change = last_p or close_p
+                change_pct = round(safe_div((last_for_change - prev_p) * 100.0, float(prev_p), 0.0), 2)
                 max_lim = int(row.get("pMax") or 0)
                 min_lim = int(row.get("pMin") or 0)
                 best_limits = row.get("blDs") or []
@@ -185,6 +229,8 @@ class TsetmcAdapter:
                 is_sell_q = min_lim > 0 and ask_p1 > 0 and ask_p1 <= min_lim and bid_v1 == 0
                 vol = int(row.get("qTotTran5J") or 0)
                 val = int(row.get("qTotCap") or 0)
+                d_even_raw = row.get("dEven")
+                data_date = int(d_even_raw) if d_even_raw not in (None, "", 0, "0") else None
 
                 results.append(
                     MarketSnapshot(
@@ -213,6 +259,8 @@ class TsetmcAdapter:
                         is_halted=vol == 0 and int(row.get("zTotTran") or 0) == 0,
                         is_buy_queue_locked=is_buy_q,
                         is_sell_queue_locked=is_sell_q,
+                        queue_status_known=True,
+                        data_date=data_date,
                         source_used="tsetmc",
                     )
                 )
@@ -247,10 +295,15 @@ class TsetmcAdapter:
                 buy_i_v = int(float(row.get("Buy_I_Volume") or 0))
                 sell_i_c = int(float(row.get("Sell_CountI") or 0))
                 sell_i_v = int(float(row.get("Sell_I_Volume") or 0))
+                has_flow = (buy_i_c > 0 or sell_i_c > 0 or buy_i_v > 0 or sell_i_v > 0)
                 buy_cap = safe_div(float(buy_i_v) * last_p, float(buy_i_c), 0.0)
                 sell_cap = safe_div(float(sell_i_v) * last_p, float(sell_i_c), 0.0)
-                power = round(safe_div(buy_cap, sell_cap, 1.0), 2) if sell_cap > 0 else 1.0
-                flow_bt = round(((buy_i_v - sell_i_v) * last_p) / 1e10, 2)  # billion Toman
+                power = (
+                    round(safe_div(buy_cap, sell_cap, 1.0), 2)
+                    if has_flow and sell_cap > 0
+                    else None
+                )
+                flow_bt = round(((buy_i_v - sell_i_v) * last_p) / 1e10, 2) if has_flow else None
 
                 results.append(
                     MarketSnapshot(
@@ -263,7 +316,7 @@ class TsetmcAdapter:
                         last_price_rial=last_p,
                         close_price_rial=close_p,
                         yesterday_price_rial=prev_p,
-                        daily_change_pct=round(safe_div((close_p - prev_p) * 100.0, float(prev_p), 0.0), 2),
+                        daily_change_pct=round(safe_div(((last_p or close_p) - prev_p) * 100.0, float(prev_p), 0.0), 2),
                         volume=vol,
                         value_rial=val,
                         base_volume=int(float(row.get("bvol") or 0)),
@@ -275,6 +328,7 @@ class TsetmcAdapter:
                         sell_i_vol=sell_i_v,
                         buyer_power_ratio=power,
                         real_money_flow_billion_toman=flow_bt,
+                        queue_status_known=False,
                         source_used="brsapi",
                     )
                 )
@@ -299,6 +353,8 @@ class TsetmcAdapter:
             b_vol = int(ct.get("buy_I_Volume") or 0)
             s_cnt = int(ct.get("sell_CountI") or 0)
             s_vol = int(ct.get("sell_I_Volume") or 0)
+            if b_cnt == 0 and s_cnt == 0 and b_vol == 0 and s_vol == 0:
+                return snapshot
             price = max(snapshot.last_price_rial, snapshot.close_price_rial, 1)
             buy_cap = safe_div(b_vol * price, float(b_cnt), 0.0)
             sell_cap = safe_div(s_vol * price, float(s_cnt), 0.0)
@@ -306,14 +362,26 @@ class TsetmcAdapter:
             snapshot.buy_i_vol = b_vol
             snapshot.sell_i_count = s_cnt
             snapshot.sell_i_vol = s_vol
-            snapshot.buyer_power_ratio = round(safe_div(buy_cap, sell_cap, 1.0), 2) if sell_cap > 0 else 1.0
+            if sell_cap > 0:
+                snapshot.buyer_power_ratio = round(buy_cap / sell_cap, 2)
+            elif buy_cap > 0:
+                snapshot.buyer_power_ratio = None  # no real sell side to compare against
             snapshot.real_money_flow_billion_toman = round(((b_vol - s_vol) * price) / 1e10, 2)
         return snapshot
 
-    async def fetch_daily_history(self, ins_code: str, days: int = 120) -> List[CandleBar]:
-        """Fetch adjusted daily OHLCV history (chronological oldest -> newest)."""
+    async def fetch_daily_history(
+        self,
+        ins_code: str,
+        days: int = 120,
+        force: bool = False,
+    ) -> List[CandleBar]:
+        """Fetch adjusted daily OHLCV history (chronological oldest -> newest).
+
+        `close` is the official closing price (pClosing). The last traded price
+        (pDrCotVal) is kept separately in `last_price` — the two are never mixed.
+        """
         cache_key = f"hist:{ins_code}:{days}"
-        if cache_key in self._history_cache:
+        if not force and cache_key in self._history_cache:
             return self._history_cache[cache_key]
 
         url = f"https://cdn.tsetmc.com/api/ClosingPrice/GetClosingPriceDailyList/{ins_code}/{days}"
@@ -323,14 +391,17 @@ class TsetmcAdapter:
         if isinstance(rows, list):
             for r in reversed(rows):
                 try:
-                    c = float(r.get("pDrCotVal") or r.get("pClosing") or 0)
-                    o = float(r.get("priceFirst") or c)
-                    h = float(r.get("priceMax") or max(o, c))
-                    l = float(r.get("priceMin") or min(o, c))
+                    close = float(r.get("pClosing") or r.get("pDrCotVal") or 0)
+                    last = float(r.get("pDrCotVal") or close or 0)
+                    o = float(r.get("priceFirst") or close)
+                    h = float(r.get("priceMax") or max(o, close))
+                    l = float(r.get("priceMin") or min(o, close))
                     v = float(r.get("qTotTran5J") or 0)
                     d = int(r.get("dEven") or 0)
-                    if c > 0 and v >= 0:
-                        bars.append(CandleBar(date_int=d, open=o, high=h, low=l, close=c, volume=v))
+                    if close > 0 and v >= 0:
+                        bars.append(
+                            CandleBar(date_int=d, open=o, high=h, low=l, close=close, volume=v, last_price=last)
+                        )
                 except Exception:
                     continue
         if bars:
@@ -356,9 +427,14 @@ class TsetmcAdapter:
             f"https://cdn.tsetmc.com/api/ClosingPrice/GetClosingPriceInfo/{ins_code}", "tsetmc"
         )
         pi = price_data.get("closingPriceInfo") if isinstance(price_data, dict) else {}
-        close_p = int((pi or {}).get("pClosing") or 0)
-        last_p = int((pi or {}).get("pDrCotVal") or close_p)
-        prev_p = int((pi or {}).get("priceYesterday") or close_p or 1)
+        pi = pi or {}
+        close_p = int(pi.get("pClosing") or 0)
+        last_p = int(pi.get("pDrCotVal") or close_p)
+        prev_p = int(pi.get("priceYesterday") or close_p or 1)
+        vol = int(pi.get("qTotTran5J") or 0)
+        trade_count = int(pi.get("zTotTran") or 0)
+        d_even_raw = pi.get("dEven")
+        data_date = int(d_even_raw) if d_even_raw not in (None, "", 0, "0") else None
         snap = MarketSnapshot(
             ins_code=ins_code,
             ticker=ticker,
@@ -369,10 +445,13 @@ class TsetmcAdapter:
             last_price_rial=last_p,
             close_price_rial=close_p,
             yesterday_price_rial=prev_p,
-            daily_change_pct=round(safe_div((close_p - prev_p) * 100.0, float(prev_p), 0.0), 2),
-            volume=int((pi or {}).get("qTotTran5J") or 0),
-            value_rial=int((pi or {}).get("qTotCap") or 0),
+            daily_change_pct=round(safe_div((last_p or close_p) - prev_p, 1.0) * 100.0, 2),
+            volume=vol,
+            value_rial=int(pi.get("qTotCap") or 0),
             base_volume=int(info.get("baseVol") or 0),
+            trade_count=trade_count,
+            is_halted=vol == 0 and trade_count == 0,
+            data_date=data_date,
             source_used="tsetmc",
         )
         return await self.enrich_client_type(snap)

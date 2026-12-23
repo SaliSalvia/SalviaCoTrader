@@ -143,11 +143,16 @@ def find_support_resistance(bars: Sequence[CandleBar], current_price: float) -> 
 def analyze_technicals(
     bars: Sequence[CandleBar],
     fallback_price_rial: Optional[int] = None,
-    snapshot_volume_ratio: float = 1.0,
+    snapshot_volume_ratio: Optional[float] = None,
 ) -> TechnicalReport:
-    """Compute full deterministic TechnicalReport from chronological OHLCV bars."""
+    """Compute full deterministic TechnicalReport from chronological OHLCV bars.
+
+    Technical indicators are computed strictly on the daily closing price (pClosing) of
+    the supplied bars. `fallback_price_rial` is used only when fewer than 5 candles exist;
+    the live last-traded price is never mixed into the closing series.
+    """
     if not bars or len(bars) < 5:
-        price = float(fallback_price_rial or 1000)
+        price = float(fallback_price_rial or (bars[-1].close if bars else 0.0) or 1000.0)
         return TechnicalReport(
             score=52,
             rsi_14=50.0,
@@ -165,7 +170,7 @@ def analyze_technicals(
             intraday_stop_loss_rial=int(round(price * 0.965)),
             support_rial=int(round(price * 0.94)),
             resistance_rial=int(round(price * 1.08)),
-            volume_ratio_20d=round(snapshot_volume_ratio, 2),
+            volume_ratio_20d=round(snapshot_volume_ratio, 2) if snapshot_volume_ratio is not None else 0.0,
             is_uptrend_short=False,
             is_uptrend_medium=False,
             is_downtrend=False,
@@ -175,9 +180,7 @@ def analyze_technicals(
         )
 
     closes = [b.close for b in bars]
-    price = float(fallback_price_rial or closes[-1])
-    if abs(price - closes[-1]) / max(closes[-1], 1.0) > 0.001:
-        closes[-1] = price
+    price = float(closes[-1])
 
     ema9_s = ema_series(closes, 9)
     ema20_s = ema_series(closes, 20)
@@ -211,10 +214,15 @@ def analyze_technicals(
     atr_stop_loss = int(round(min(raw_atr_stop, price * 0.975)))
     intraday_stop_loss = int(round(max(price - (1.2 * atr), price * 0.955)))
 
-    # Volume Ratio vs 20-day average
+    # Volume Ratio vs the previous 20 trading days (never a fabricated 1.0)
     prev_vols = [b.volume for b in bars[-21:-1] if b.volume > 0]
-    avg_vol_20 = (sum(prev_vols) / len(prev_vols)) if prev_vols else max(bars[-1].volume, 1.0)
-    vol_ratio = max(snapshot_volume_ratio, round(safe_div(bars[-1].volume, avg_vol_20, 1.0), 2))
+    bars_vol_ratio = (
+        round(bars[-1].volume / (sum(prev_vols) / len(prev_vols)), 2)
+        if prev_vols and bars[-1].volume > 0
+        else 0.0
+    )
+    snap_ratio = float(snapshot_volume_ratio) if snapshot_volume_ratio is not None else 0.0
+    vol_ratio = max(snap_ratio, bars_vol_ratio)
 
     # Squeeze Breakout (recent range tightening + breakout candle)
     recent_20 = bars[-20:] if len(bars) >= 20 else bars
@@ -279,7 +287,10 @@ def analyze_technicals(
         parts.append("واگرایی مثبت RSI تایید شده")
     elif bear_div:
         parts.append("هشدار واگرایی منفی RSI")
-    parts.append(f"حجم {vol_ratio:.1f} برابر میانگین ماهانه")
+    if vol_ratio > 0:
+        parts.append(f"حجم {vol_ratio:.1f} برابر میانگین ۲۰ روزه")
+    else:
+        parts.append("داده حجم معاملات کافی برای مقایسه ۲۰ روزه در دسترس نیست")
     parts.append(f"حمایت {format_rial_fa(support_rial)} و مقاومت {format_rial_fa(resistance_rial)} ریال")
 
     data_quality = 94 if len(bars) >= 45 else (82 if len(bars) >= 20 else 65)
@@ -309,3 +320,25 @@ def analyze_technicals(
         summary_fa="؛ ".join(parts) + ".",
         data_quality_pct=data_quality,
     )
+
+
+def compute_stop_loss_from_bars_before(
+    bars: Sequence[CandleBar],
+    purchase_date_int: Optional[int],
+    min_bars: int = 5,
+) -> Optional[int]:
+    """ATR stop-loss computed only from candles dated strictly before the purchase date.
+
+    Returns None (never a fabricated number) when history is missing or too short.
+    """
+    if not bars:
+        return None
+    if purchase_date_int is None:
+        eligible = list(bars[:-1])
+    else:
+        eligible = [b for b in bars if int(b.date_int) < int(purchase_date_int)]
+    if len(eligible) < min_bars:
+        return None
+    report = analyze_technicals(eligible, snapshot_volume_ratio=None)
+    stop = int(report.atr_stop_loss_rial)
+    return stop if stop > 0 else None

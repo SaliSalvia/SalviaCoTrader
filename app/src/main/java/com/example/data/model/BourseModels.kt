@@ -89,7 +89,21 @@ data class InstrumentInfo(
     val rrScore: Int = 82,
     val candles: List<CandlePoint> = emptyList(),
     val codalReports: List<CodalReportRow> = emptyList(),
-    val evidence: EvidenceBundle
+    val evidence: EvidenceBundle,
+    val dataDateInt: Int? = null,
+    val dataSourceLabelFa: String = "سرور FastAPI"
+)
+
+fun emptyEvidenceBundle(ticker: String = ""): EvidenceBundle = EvidenceBundle(
+    symbolTicker = ticker,
+    technicalSummary = "داده تکنیکال در دسترس نیست.",
+    orderbookFlowSummary = "داده تابلو در دسترس نیست.",
+    fundamentalCodal = CodalEvidence(
+        summary = "اطلاعیه رسمی کدال در دسترس نیست.",
+        codalUrl = "https://codal.ir"
+    ),
+    newsAndRumors = emptyList(),
+    invalidationAndRisk = "رعایت حد ضرر الزامی است."
 )
 
 enum class RiskLevel(val labelFa: String) {
@@ -153,7 +167,11 @@ data class SymbolAnalysisResult(
     val instrument: InstrumentInfo,
     val metrics3D: Metrics3D,
     val buyerCard: BuyerCard,
-    val holderCard: HolderCard
+    val holderCard: HolderCard,
+    val dataDateInt: Int? = null,
+    val lastPriceRial: Long? = null,
+    val closePriceRial: Long? = null,
+    val dataSourceLabelFa: String = "سرور FastAPI"
 )
 
 enum class HotPickHorizon(val titleFa: String, val subtitleFa: String) {
@@ -182,7 +200,8 @@ data class HotPickCard(
     val stopLossRial: Long,
     val actionLabelFa: String,
     val shortReasonFa: String,
-    val evidence: EvidenceBundle
+    val evidence: EvidenceBundle,
+    val dataDateInt: Int? = null
 )
 
 data class MarketRegime(
@@ -197,7 +216,8 @@ data class HotPicksResult(
     val marketRegime: MarketRegime,
     val intradayHours: List<HotPickCard>,
     val shortTermDays: List<HotPickCard>,
-    val mediumTerm45d: List<HotPickCard>
+    val mediumTerm45d: List<HotPickCard>,
+    val dataSourceLabelFa: String = "اسکن زنده سرور FastAPI"
 )
 
 enum class ScanStageId(val titleFa: String, val ringIndex: Int) {
@@ -254,12 +274,14 @@ data class PortfolioHoldingView(
     val netPnlRial: Long,
     val netPnlPct: Double,
     val paidFeesRial: Long,
-    val actionCode: HolderActionCode,
+    val actionCode: HolderActionCode?,
     val averagingDownLocked: Boolean,
     val trafficLight: TrafficLight,
     val shortAdviceFa: String,
     val lotIds: List<Long>,
-    val evidence: EvidenceBundle
+    val evidence: EvidenceBundle,
+    val priceAvailable: Boolean = true,
+    val priceUnavailableReasonFa: String? = null
 )
 
 enum class TrafficLight {
@@ -274,7 +296,38 @@ data class PortfolioSummary(
     val totalNetPnlRial: Long,
     val totalNetPnlPct: Double,
     val weeklyCommissionsPaidRial: Long,
-    val holdings: List<PortfolioHoldingView>
+    val holdings: List<PortfolioHoldingView>,
+    val unpricedHoldingsCount: Int = 0,
+    val generatedAtEpoch: Long? = null,
+    val dataNoteFa: String? = null
+) {
+    companion object {
+        fun empty(note: String? = null) = PortfolioSummary(
+            totalValueRial = 0L,
+            totalInvestedRial = 0L,
+            totalNetPnlRial = 0L,
+            totalNetPnlPct = 0.0,
+            weeklyCommissionsPaidRial = 0L,
+            holdings = emptyList(),
+            dataNoteFa = note
+        )
+    }
+}
+
+/** UI model for one purchase lot. Live mode fills it from GET /api/v1/portfolio. */
+data class PortfolioLotView(
+    val id: Long,
+    val insCode: String,
+    val ticker: String,
+    val companyName: String,
+    val quantity: Long,
+    val buyPriceRial: Long,
+    val feePaidRial: Long,
+    val buyDateEpoch: Long,
+    val notes: String,
+    val stopLossRial: Long? = null,
+    val stopLossStatus: String = "unavailable",
+    val highWaterMarkRial: Long? = null
 )
 
 data class LedgerRecord(
@@ -284,10 +337,11 @@ data class LedgerRecord(
     val actionLabelFa: String,
     val confluenceScore: Int,
     val dateJalali: String,
-    val eval5dPct: Double,
-    val eval20dPct: Double,
-    val eval60dPct: Double,
-    val benchmark20dPct: Double
+    val eval5dPct: Double?,
+    val eval20dPct: Double?,
+    val eval60dPct: Double?,
+    val benchmark20dPct: Double? = null,
+    val evaluated: Boolean = true
 )
 
 data class LedgerPerformanceSummary(
@@ -297,8 +351,27 @@ data class LedgerPerformanceSummary(
     val avg60dReturnPct: Double,
     val tedpix20dBenchmarkPct: Double,
     val alphaVsIndexPct: Double,
-    val records: List<LedgerRecord>
-)
+    val records: List<LedgerRecord>,
+    val totalRecommendations: Int = 0,
+    val evaluatedCount: Int = 0,
+    val median5dReturnPct: Double? = null,
+    val median20dReturnPct: Double? = null,
+    val median60dReturnPct: Double? = null,
+    val dataNoteFa: String? = null
+) {
+    companion object {
+        fun empty(note: String? = null) = LedgerPerformanceSummary(
+            winRatePct = 0.0,
+            avg5dReturnPct = 0.0,
+            avg20dReturnPct = 0.0,
+            avg60dReturnPct = 0.0,
+            tedpix20dBenchmarkPct = 0.0,
+            alphaVsIndexPct = 0.0,
+            records = emptyList(),
+            dataNoteFa = note
+        )
+    }
+}
 
 enum class ProviderStatus(val labelFa: String) {
     CONNECTED("متصل و پایدار"),
@@ -322,5 +395,8 @@ data class SystemHealthSnapshot(
     val serverUrl: String,
     val diskFreeGb: Double,
     val overallMessageFa: String,
-    val providers: List<ProviderHealthItem>
+    val providers: List<ProviderHealthItem>,
+    val stopLossMessageFa: String? = null,
+    val stopLossUncoveredCount: Int = 0,
+    val dataNoteFa: String? = null
 )

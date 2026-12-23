@@ -24,12 +24,14 @@
 ---
 
 ## مرحله ۳: متغیرهای محیطی (Environment Variables)
-برای شروع فوری (حالت بقا بدون کلید)، **فقط همین ۳ مورد کافی است**:
+برای شروع، **این ۵ مورد الزامی است** (بدون `API_ACCESS_TOKEN` سرور در حالت `production` اصلاً بالا نمی‌آید):
 
 ```env
 ENVIRONMENT=production
 DB_PATH=/data/bourse.db
 PORT=8000
+ENABLE_SCHEDULER=true
+API_ACCESS_TOKEN=<یک رشته تصادفی بلند؛ همان مقدار را در GitHub Secret با نام API_TOKEN بگذارید>
 ```
 
 سپس هرکدام از کلیدهای اختیاری زیر را که داشتید اضافه کنید (لیست کامل در `backend/.env.example`):
@@ -42,27 +44,28 @@ PORT=8000
 | `TAVILY_API_KEY` | جستجوی تکمیلی اخبار وقتی RSS پوشش ندهد |
 | `BALE_BOT_TOKEN` و `BALE_CHAT_ID` | هشدار حد ضرر در ساعات بازار + بک‌آپ شبانه دیتابیس در بله |
 
-> **نکته مهم:** متغیر **`API_ACCESS_TOKEN`** را فعلاً **خالی** بگذارید؛ چون نسخه فعلی اپلیکیشن اندروید هدر `Authorization: Bearer` را ارسال نمی‌کند و پر کردن آن باعث خطای `401` می‌شود.
+> **نکته مهم:** نسخه ۲.۲.۰ اپلیکیشن اندروید هدر `Authorization: Bearer <API_TOKEN>` را به همه درخواست‌ها (REST و SSE) اضافه می‌کند. `API_ACCESS_TOKEN` سرور و `API_TOKEN` بیلد اپ باید دقیقاً یکی باشند. اگر token خالی باشد، سرور production هنگام startup با خطای `API_ACCESS_TOKEN is required in production` متوقف می‌شود.
 
 ---
 
 ## مرحله ۴: اتصال دامنه `.ir` و SSL رایگان
 1. در بخش **Domains** سرویس رانفلر، یک زیردامنه تمیز اضافه کنید؛ مثلاً: `api.yourdomain.ir`
 2. رکورد DNS نمایش‌داده‌شده توسط رانفلر (`CNAME` یا `A`) را در پنل DNS دامنه خود (مثلاً ابر آروان یا پنل DNS دامنه `.ir`) ثبت کنید.
-3. پس از فعال شدن SSL خودکار رانفلر، این آدرس را در مرورگر باز کنید:
-   `https://api.yourdomain.ir/api/v1/system/health`
-   اگر پاسخ JSON با `"status": "ok"` دیدید، سرور کاملاً آماده است.
+3. پس از فعال شدن SSL خودکار رانفلر، سلامت سرور را با token بررسی کنید:
+   `curl -H "Authorization: Bearer $API_ACCESS_TOKEN" https://api.yourdomain.ir/api/v1/system/health`
+   اگر پاسخ JSON با `"status": "ok"` دیدید، سرور آماده است. درخواست بدون token باید `401` برگرداند (مسیر عمومی فقط `/api/v1/system/health` است؛ بقیه مسیرها token می‌خواهند).
 
 ---
 
-## مرحله ۵: اتصال اپلیکیشن اندروید
-در اپلیکیشن **«اینیکی واسه باباعه»** به تب **«کارنامه و سلامت» ← «سلامت API و سرور»** بروید:
-1. آدرس `https://api.yourdomain.ir` را وارد کنید.
-2. کلید **اتصال زنده به سرور FastAPI** را روشن کنید.
+## مرحله ۵: ساخت و نصب اپلیکیشن اندروید
+1. در GitHub ریپو → Settings → Secrets and variables → Actions این ۵ Secret را ثبت کنید: `KEYSTORE_BASE64`، `STORE_PASSWORD`، `KEY_PASSWORD` (alias=`upload`)، `API_BASE_URL` (مثل `https://api.yourdomain.ir`) و `API_TOKEN` (همان `API_ACCESS_TOKEN` سرور). اگر keystore ندارید، یک‌بار با `keytool -genkeypair -keystore upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000` بسازید، از آن پشتیبان بگیرید و با `base64 -w0 upload-key.jks` مقدار `KEYSTORE_BASE64` را بسازید.
+2. ورک‌فلوی «Build Installable Android APK» را اجرا کنید (یا tag `v*` بزنید). APK امضاشدهٔ release از بخش Artifacts قابل دانلود است و چون همیشه با همان keystore امضا می‌شود، روی نسخه قبلی نصب می‌شود و پرتفوی سرور دست‌نخورده می‌ماند.
+3. اپ در نسخه release به‌صورت پیش‌فرض در حالت Live است؛ آدرس سرور از `API_BASE_URL` و token از `API_TOKEN` داخل برنامه قرار می‌گیرد. اگر آدرس را عوض کردید، در تب **«کارنامه و سلامت» ← «سلامت API و سرور»** ذخیره کنید.
 
 ---
 
 ## عیب‌یابی سریع
 - **کندی یا تایم‌اوت نصب پکیج در بیلد:** در بخش Build Args رانفلر، متغیر `PIP_INDEX_URL` را روی یک میرور ایرانی PyPI تنظیم کنید؛ نیازی به تغییر `Dockerfile` نیست.
-- **بررسی سلامت بیلد قبل از دیپلوی:** ورک‌فلوی `.github/workflows/backend-verify.yml` به‌صورت خودکار با هر تغییر در `backend/` یا `Dockerfile` تمام ۱۲ تست پایتون و ساخت ایمیج داکر را بررسی می‌کند.
+- **بررسی سلامت بیلد قبل از دیپلوی:** ورک‌فلوی `.github/workflows/backend-verify.yml` به‌صورت خودکار با هر تغییر در `backend/` یا `Dockerfile` تست‌های پایتون و ساخت ایمیج داکر را بررسی می‌کند. (این ورک‌فلوی قدیمی سرور را با `ENVIRONMENT` پیش‌فرض `development` بالا می‌آورد؛ در production همیشه `ENVIRONMENT=production` و `API_ACCESS_TOKEN` را تنظیم کنید.)
+- **اسکنر و تاریخچه:** پس از اولین استقرار، اسکریپت `backend/scripts/backfill_history.py` را یک‌بار اجرا کنید تا جدول `market_history` پر شود؛ jobهای ۱۳:۰۰ (به‌روزرسانی افزایشی) و جمعه ۱۰:۰۰ (پر کردن شکاف‌ها) به وقت تهران کار را ادامه می‌دهند.
 - **استریم زنده SSE:** بک‌اند هدر `X-Accel-Buffering: no` را ارسال می‌کند تا رویدادهای لحظه‌ای پیشنهادات داغ پشت پروکسی رانفلر گیر نکنند.

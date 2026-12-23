@@ -44,10 +44,19 @@ class HealthProviderDto(BaseModel):
     last_error: Optional[str] = None
 
 
+class StopLossHealthDto(BaseModel):
+    active_lots: int = 0
+    covered_lots: int = 0
+    uncovered_lots: int = 0
+    uncovered_lot_ids: List[int] = Field(default_factory=list)
+    message_fa: str = ""
+
+
 class SystemHealthDto(BaseModel):
     status: str = "ok"
     disk_free_gb: float = 0.0
     providers: List[HealthProviderDto] = Field(default_factory=list)
+    stop_loss: StopLossHealthDto = Field(default_factory=StopLossHealthDto)
     checked_at_utc: str
 
 
@@ -70,6 +79,13 @@ class PortfolioLotDto(BaseModel):
     fee_paid_rial: int
     buy_date_utc: str
     notes: Optional[str] = None
+    stop_loss_rial: Optional[int] = None
+    high_water_mark_rial: Optional[int] = None
+    stop_loss_status: Literal["set", "unavailable"] = "unavailable"
+
+
+class SetStopLossRequest(BaseModel):
+    stop_loss_rial: int = Field(..., gt=0, le=10_000_000_000)
 
 
 class PortfolioHoldingDto(BaseModel):
@@ -84,8 +100,10 @@ class PortfolioHoldingDto(BaseModel):
     net_pnl_rial: int
     net_pnl_pct: float
     paid_fees_rial: int
-    action_code: HolderAction
-    averaging_down_locked: bool
+    action_code: Optional[HolderAction] = None
+    averaging_down_locked: bool = False
+    price_available: bool = True
+    price_unavailable_reason_fa: Optional[str] = None
     evidence: EvidenceBundle
 
 
@@ -95,6 +113,8 @@ class PortfolioSummaryResponse(BaseModel):
     total_net_pnl_rial: int
     total_net_pnl_pct: float
     weekly_commissions_paid_rial: int
+    unpriced_holdings_count: int = 0
+    generated_at_utc: str = ""
     holdings: List[PortfolioHoldingDto] = Field(default_factory=list)
     lots: List[PortfolioLotDto] = Field(default_factory=list)
 
@@ -107,7 +127,27 @@ class InstrumentSearchItem(BaseModel):
     market_type: MarketType
     sector_name: Optional[str] = None
     current_price_rial: Optional[int] = None
+    close_price_rial: Optional[int] = None
     daily_change_pct: Optional[float] = None
+    data_date: Optional[int] = None
+
+
+class CandleDto(BaseModel):
+    date_int: int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+class CandlesResponse(BaseModel):
+    ins_code: str
+    data_date: Optional[int] = None
+    count: int = 0
+    adjusted: bool = False
+    source: str = "market_history"
+    candles: List[CandleDto] = Field(default_factory=list)
 
 
 class Metrics3D(BaseModel):
@@ -153,6 +193,9 @@ class SymbolAnalysisResponse(BaseModel):
     company_name: str
     market_type: MarketType
     current_price_rial: int
+    last_price_rial: int = 0
+    close_price_rial: int = 0
+    data_date: Optional[int] = None
     daily_change_pct: float
     metrics_3d: Metrics3D
     buyer_card: BuyerCard
@@ -169,6 +212,7 @@ class HotPickCardDto(BaseModel):
     ticker: str
     company_name: str
     current_price_rial: int
+    data_date: Optional[int] = None
     confluence_score: int
     safety_badge: SafetyBadge
     entry_zone_rial: List[int]
@@ -226,6 +270,9 @@ class LedgerPerformanceResponse(BaseModel):
     avg_5d_return_pct: float
     avg_20d_return_pct: float
     avg_60d_return_pct: float
+    median_5d_return_pct: float = 0.0
+    median_20d_return_pct: float = 0.0
+    median_60d_return_pct: float = 0.0
     tedpix_20d_benchmark_pct: float
     alpha_vs_index_pct: float
     records: List[LedgerRecordDto] = Field(default_factory=list)

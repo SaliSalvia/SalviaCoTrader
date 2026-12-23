@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Test & Build Installable APK
+    name: Test & Build Signed Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -43,7 +43,7 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Prepare debug.keystore for signing
+      - name: Prepare debug.keystore for debug variant signing
         run: |
           if [ -f "debug.keystore.base64" ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -62,32 +62,38 @@ jobs:
       - name: Run Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Build Installable Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
-
-      - name: Build Signed Release APK (when Secrets are configured)
-        id: release_build
+      - name: Build Signed Release APK (fixed upload keystore from Secrets)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
-            ./gradlew :app:assembleRelease --no-daemon
-            echo "built_release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Release signing secrets not set; skipping Release APK and publishing installable Debug APK."
-            echo "built_release=false" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          missing=""
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD API_BASE_URL API_TOKEN; do
+            if [ -z "${!name:-}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing GitHub Secrets:$missing"
+            echo "Add KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (alias upload), API_BASE_URL and API_TOKEN in Settings -> Secrets and variables -> Actions."
+            exit 1
           fi
+          # Fixed upload keystore: decoded to a temp path, never committed to the repo.
+          # The same key must be used for every release so the new APK installs over the old one.
+          KEYSTORE_FILE="$RUNNER_TEMP/upload-key.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          export KEYSTORE_PATH="$KEYSTORE_FILE"
+          ./gradlew :app:assembleRelease --no-daemon
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK_PATH"
+          ls -lh "$APK_PATH"
 
       - name: Collect Installable APK Artifacts
         run: |
           mkdir -p release-apks
-          cp app/build/outputs/apk/debug/app-debug.apk release-apks/iniki-vase-baba-debug.apk
-          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
-            cp app/build/outputs/apk/release/app-release.apk release-apks/iniki-vase-baba-release.apk
-          fi
+          cp app/build/outputs/apk/release/app-release.apk release-apks/iniki-vase-baba-release.apk
           ls -lh release-apks/
 
       - name: Upload APK Artifact

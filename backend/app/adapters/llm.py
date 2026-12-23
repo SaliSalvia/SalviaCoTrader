@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import AsyncIterator, List
+from typing import AsyncIterator, List, Optional
 
 import httpx
 
@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 class DualPathLLMAdapter:
     """Guarantees Persian reasoning stream works 100% even with zero AI keys or international outages."""
+
+    def __init__(self, client: Optional[httpx.AsyncClient] = None) -> None:
+        self._client = client
 
     async def stream_hot_picks_reasoning(self, context_summary: str) -> AsyncIterator[str]:
         settings = get_settings()
@@ -86,22 +89,25 @@ class DualPathLLMAdapter:
         }
         headers = {"x-goog-api-key": api_key, "Content-Type": "application/json", **extra_headers}
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                resp = await client.post(url, json=body, headers=headers)
-                latency = int((time.perf_counter() - t0) * 1000)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    text = (
-                        data.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [{}])[0]
-                        .get("text", "")
-                        .strip()
-                    )
-                    if text:
-                        record_provider_health("ai_engine", "CONNECTED", latency, increment_quota=1)
-                        return _chunk_words(text, chunk_size=5)
-                record_provider_health("ai_engine", "DELAYED", latency, error=f"Gemini HTTP {resp.status_code}")
+            if self._client is not None:
+                resp = await self._client.post(url, json=body, headers=headers, timeout=12.0)
+            else:
+                async with httpx.AsyncClient(timeout=12.0) as client:
+                    resp = await client.post(url, json=body, headers=headers)
+            latency = int((time.perf_counter() - t0) * 1000)
+            if resp.status_code == 200:
+                data = resp.json()
+                text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+                if text:
+                    record_provider_health("ai_engine", "CONNECTED", latency, increment_quota=1)
+                    return _chunk_words(text, chunk_size=5)
+            record_provider_health("ai_engine", "DELAYED", latency, error=f"Gemini HTTP {resp.status_code}")
         except Exception as exc:
             logger.debug("Gemini call failed, falling back: %s", exc)
             record_provider_health("ai_engine", "DELAYED", error=str(exc)[:140])
@@ -130,21 +136,24 @@ class DualPathLLMAdapter:
             ],
         }
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                resp = await client.post(url, json=body, headers=headers)
-                latency = int((time.perf_counter() - t0) * 1000)
-                if resp.status_code == 200:
-                    text = (
-                        resp.json()
-                        .get("choices", [{}])[0]
-                        .get("message", {})
-                        .get("content", "")
-                        .strip()
-                    )
-                    if text:
-                        record_provider_health("ai_engine", "CONNECTED", latency, increment_quota=1)
-                        return _chunk_words(text, chunk_size=5)
-                record_provider_health("ai_engine", "DELAYED", latency, error=f"Domestic AI HTTP {resp.status_code}")
+            if self._client is not None:
+                resp = await self._client.post(url, json=body, headers=headers, timeout=12.0)
+            else:
+                async with httpx.AsyncClient(timeout=12.0) as client:
+                    resp = await client.post(url, json=body, headers=headers)
+            latency = int((time.perf_counter() - t0) * 1000)
+            if resp.status_code == 200:
+                text = (
+                    resp.json()
+                    .get("choices", [{}])[0]
+                    .get("message", {})
+                    .get("content", "")
+                    .strip()
+                )
+                if text:
+                    record_provider_health("ai_engine", "CONNECTED", latency, increment_quota=1)
+                    return _chunk_words(text, chunk_size=5)
+            record_provider_health("ai_engine", "DELAYED", latency, error=f"Domestic AI HTTP {resp.status_code}")
         except Exception as exc:
             logger.debug("Domestic AI fallback failed: %s", exc)
             record_provider_health("ai_engine", "DELAYED", error=str(exc)[:140])

@@ -50,7 +50,9 @@ def evaluate_fundamentals(
                 notes.append(f"P/E بالاتر از میانگین صنعت ({pe:.1f} vs {sector_pe:.1f})")
         elif pe <= 7.5:
             score += 12
-            notes.append(f"P/E متعادل ({pe:.1f})")
+            notes.append(f"P/E متعادل ({pe:.1f})؛ میانگین صنعت برای مقایسه در دسترس نیست (کمتر از ۳ هم‌گروه)")
+        else:
+            notes.append(f"P/E برابر {pe:.1f}؛ میانگین صنعت برای مقایسه در دسترس نیست (کمتر از ۳ هم‌گروه)")
     else:
         notes.append("نسبت P/E لحظه‌ای در دسترس نبود")
 

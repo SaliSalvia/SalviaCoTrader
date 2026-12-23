@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import Dict
+from typing import Dict, Optional
 
 import httpx
 from cachetools import TTLCache
@@ -41,10 +41,11 @@ class MacroSnapshot:
 
 
 class CommoditiesAdapter:
-    def __init__(self) -> None:
+    def __init__(self, client: Optional[httpx.AsyncClient] = None) -> None:
         settings = get_settings()
         self._cache: TTLCache = TTLCache(maxsize=2, ttl=settings.commodity_cache_ttl_sec)
         self._timeout = settings.http_timeout_sec
+        self._client = client
 
     async def get_macro_snapshot(self) -> MacroSnapshot:
         if "macro" in self._cache:
@@ -56,26 +57,29 @@ class CommoditiesAdapter:
             t0 = time.perf_counter()
             try:
                 url = f"https://BrsApi.ir/Api/Market/Gold_Currency.php?key={key}"
-                async with httpx.AsyncClient(timeout=self._timeout) as client:
-                    resp = await client.get(url)
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        items: Dict[str, float] = {}
-                        for group in ("currency", "gold"):
-                            for row in (data.get(group) or []):
-                                name = normalize_persian(str(row.get("name") or row.get("symbol") or ""))
-                                pct = float(row.get("change_percent") or 0.0)
-                                items[name] = pct
-                        snap.usd_change_pct = next(
-                            (v for k, v in items.items() if "دلار" in k), 0.0
-                        )
-                        snap.gold_change_pct = next(
-                            (v for k, v in items.items() if "طلا" in k or "سکه" in k), 0.0
-                        )
-                        snap.source = "brsapi"
-                        record_provider_health(
-                            "commodities", "CONNECTED", int((time.perf_counter() - t0) * 1000), increment_quota=1
-                        )
+                if self._client is not None:
+                    resp = await self._client.get(url, timeout=self._timeout)
+                else:
+                    async with httpx.AsyncClient(timeout=self._timeout) as client:
+                        resp = await client.get(url)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    items: Dict[str, float] = {}
+                    for group in ("currency", "gold"):
+                        for row in (data.get(group) or []):
+                            name = normalize_persian(str(row.get("name") or row.get("symbol") or ""))
+                            pct = float(row.get("change_percent") or 0.0)
+                            items[name] = pct
+                    snap.usd_change_pct = next(
+                        (v for k, v in items.items() if "دلار" in k), 0.0
+                    )
+                    snap.gold_change_pct = next(
+                        (v for k, v in items.items() if "طلا" in k or "سکه" in k), 0.0
+                    )
+                    snap.source = "brsapi"
+                    record_provider_health(
+                        "commodities", "CONNECTED", int((time.perf_counter() - t0) * 1000), increment_quota=1
+                    )
             except Exception as exc:
                 safe_msg = str(exc).split("?", 1)[0][:160]
                 logger.warning("Commodities BrsApi fetch failed: %s", safe_msg)

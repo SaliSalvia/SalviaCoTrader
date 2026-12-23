@@ -76,6 +76,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.util.CurrencyFormatter
 import com.example.util.CurrencyUnit
+import com.example.util.JalaliCalendar
 import com.example.util.PersianNormalizer
 import com.example.viewmodel.HotPicksUiState
 
@@ -92,8 +93,8 @@ fun HotPicksScreen(
     var thoughtDrawerExpanded by remember { mutableStateOf(true) }
 
     // Auto-expand during live scanning; auto-collapse neatly once results arrive so cards show immediately
-    LaunchedEffect(state.isScanning, state.result != null) {
-        thoughtDrawerExpanded = state.isScanning || state.result == null
+    LaunchedEffect(state.isScanning, state.result != null, state.errorMessage != null) {
+        thoughtDrawerExpanded = state.isScanning || (state.result == null && state.errorMessage == null)
     }
 
     LazyColumn(
@@ -116,10 +117,24 @@ fun HotPicksScreen(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "۱۲ سهم اولویت‌بندی‌شده با کسر کارمزد ۱.۲۵٪ و بدون ادعای سود قطعی",
+                        text = "خروجی اسکن زنده سرور با کسر کارمزد ۱.۲۵٪ و بدون ادعای سود قطعی",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        color = GoldContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = "آزمایشی — تا اتمام اعتبارسنجی آماری",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldBright,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
                 OutlinedButton(
                     onClick = onRescan,
@@ -143,8 +158,63 @@ fun HotPicksScreen(
             }
         }
 
-        // Live 3D Orbital Core + Checklist (during scan)
-        if (state.isScanning || state.result == null) {
+        // Honest error state: message + retry only (no simulated fallback data)
+        if (state.errorMessage != null && !state.isScanning) {
+            item(key = "hot_picks_error_card") {
+                Glass3DCard(
+                    rimColor = RoseAccent,
+                    modifier = Modifier.testTag("hot_picks_error_card")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            tint = RoseAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "اسکن زنده ناموفق بود",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = RoseAccent,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "این برنامه در نسخه انتشار هیچ داده جایگزین یا شبیه‌سازی‌شده‌ای نمایش نمی‌دهد.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = onRescan,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("hot_picks_retry_btn"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GoldAccent,
+                            contentColor = DeepNavyBg
+                        )
+                    ) {
+                        Text("تلاش مجدد", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+        }
+
+        // Live 3D Orbital Core + Checklist (during scan / before first scan)
+        if (state.isScanning || (state.result == null && state.errorMessage == null)) {
             item(key = "orbital_scanner_block") {
                 Glass3DCard(
                     rimColor = CyanAccent,
@@ -311,6 +381,18 @@ fun HotPicksScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "منبع داده: ${result.dataSourceLabelFa} • زمان نتیجه: ${JalaliCalendar.formatEpochToJalaliDateTime(result.generatedAtEpoch)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanBright
+                    )
+                    Text(
+                        text = "آزمایشی — تا اتمام اعتبارسنجی آماری",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GoldBright,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 
@@ -360,6 +442,25 @@ fun HotPicksScreen(
                 HotPickHorizon.INTRADAY_HOURS -> result.intradayHours
                 HotPickHorizon.SHORT_TERM_DAYS -> result.shortTermDays
                 HotPickHorizon.MEDIUM_TERM_45D -> result.mediumTerm45d
+            }
+
+            if (cards.isEmpty()) {
+                item(key = "empty_horizon_cards") {
+                    Glass3DCard(rimColor = GoldAccent.copy(alpha = 0.6f)) {
+                        Text(
+                            text = "هیچ کاندیدایی در این افق از فیلترهای سرور عبور نکرد",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "لیست به‌زور پر نمی‌شود؛ پیش‌فرض سیستم «صبر» است. این خروجی خالی یک نتیجه معتبر است.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                }
             }
 
             items(cards, key = { "${state.selectedHorizon.name}_${it.insCode}_${it.rank}" }) { pick ->
@@ -473,6 +574,15 @@ private fun HotPickRankedCard(
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "آزمایشی — تا اتمام اعتبارسنجی آماری • آخرین روز معاملاتی: ${JalaliCalendar.formatJalaliInt(pick.dataDateInt)}" +
+                if (pick.dataDateInt != null && !JalaliCalendar.isSameAsToday(pick.dataDateInt)) " • بازار بسته است" else "",
+            style = MaterialTheme.typography.labelSmall,
+            color = GoldBright,
+            fontWeight = FontWeight.Bold
+        )
 
         Spacer(modifier = Modifier.height(10.dp))
 

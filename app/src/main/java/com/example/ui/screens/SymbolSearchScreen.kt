@@ -28,6 +28,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.Wallet
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -81,22 +84,27 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.util.CurrencyFormatter
 import com.example.util.CurrencyUnit
+import com.example.util.JalaliCalendar
 import com.example.util.PersianNormalizer
 
 @Composable
 fun SymbolSearchScreen(
     searchQuery: String,
     searchResults: List<InstrumentInfo>,
-    analysis: SymbolAnalysisResult,
+    searchError: String?,
+    analysis: SymbolAnalysisResult?,
+    isLoading: Boolean,
+    errorMessage: String?,
     unit: CurrencyUnit,
     onQueryChange: (String) -> Unit,
     onSelectSymbol: (String) -> Unit,
+    onRetry: () -> Unit,
     onAddToPortfolio: () -> Unit,
     onOpenEvidence: (EvidenceBundle) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var advancedViewEnabled by remember { mutableStateOf(true) }
-    val inst = analysis.instrument
+    val selectedInsCode = analysis?.instrument?.insCode
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -149,13 +157,34 @@ fun SymbolSearchScreen(
             )
         }
 
-        // Quick Symbol Picker Chips with Live Daily % Badge
+        if (searchError != null) {
+            item(key = "search_error") {
+                Glass3DCard(rimColor = RoseAccent) {
+                    Text(
+                        text = "جستجوی سرور ناموفق بود: $searchError",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RoseAccent,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        } else if (searchResults.isEmpty() && searchQuery.isNotBlank()) {
+            item(key = "search_empty") {
+                Text(
+                    text = "نمادی با این عبارت در سرور پیدا نشد.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+            }
+        }
+
+        // Quick Symbol Picker Chips with Daily % Badge from server search
         item(key = "symbol_chips") {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(searchResults, key = { it.insCode }) { item ->
-                    val isSelected = item.insCode == inst.insCode
+                    val isSelected = item.insCode == selectedInsCode
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
@@ -191,6 +220,96 @@ fun SymbolSearchScreen(
             }
         }
 
+        // Analysis state: loading / honest error / empty hint (no simulated fallback)
+        if (analysis == null) {
+            item(key = "analysis_state_card") {
+                Glass3DCard(
+                    rimColor = if (errorMessage != null) RoseAccent else CyanAccent,
+                    modifier = Modifier.testTag("analysis_state_card")
+                ) {
+                    when {
+                        isLoading -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = CyanAccent
+                                )
+                                Text(
+                                    text = "در حال دریافت تحلیل زنده از سرور FastAPI...",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        errorMessage != null -> {
+                            Text(
+                                text = "دریافت تحلیل ناموفق بود",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = RoseAccent,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = errorMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = onRetry,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("analysis_retry_btn"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = GoldAccent,
+                                    contentColor = DeepNavyBg
+                                )
+                            ) {
+                                Text("تلاش مجدد", fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = "برای شروع، یک نماد را از فهرست بالا انتخاب کنید",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "تحلیل، قیمت و نمودار فقط از سرور واقعی FastAPI خوانده می‌شود؛ هیچ داده شبیه‌سازی‌شده‌ای نمایش داده نمی‌شود.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "آزمایشی — تا اتمام اعتبارسنجی آماری",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldBright,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val loaded = analysis
+        if (loaded != null) {
+        val inst = loaded.instrument
+        val freshnessFa = when {
+            loaded.dataDateInt == null -> "تاریخ آخرین داده نامشخص است"
+            JalaliCalendar.isSameAsToday(loaded.dataDateInt) -> "کندل امروز موجود است"
+            else -> "بازار بسته است — آخرین کندل از ${JalaliCalendar.formatJalaliInt(loaded.dataDateInt)} است"
+        }
+
         // 2. Symbol Title + 3 Separate Circular Confidence Gauges (metrics_3d)
         item(key = "metrics_3d_card") {
             Glass3DCard(rimColor = CyanAccent) {
@@ -216,18 +335,27 @@ fun SymbolSearchScreen(
                             )
                         }
                         Text(
-                            text = "${inst.companyName} • ${inst.sectorName}",
+                            text = listOf(inst.companyName, inst.sectorName)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • "),
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMuted
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = CurrencyFormatter.formatPrice(inst.currentPriceRial, unit),
-                            style = MaterialTheme.typography.titleLarge,
+                            text = "آخرین معامله: ${CurrencyFormatter.formatPrice(inst.currentPriceRial, unit)}",
+                            style = MaterialTheme.typography.titleSmall,
                             color = TextPrimary,
                             fontWeight = FontWeight.ExtraBold
                         )
+                        loaded.closePriceRial?.let { close ->
+                            Text(
+                                text = "پایانی: ${CurrencyFormatter.formatPrice(close, unit)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
                         Text(
                             text = CurrencyFormatter.formatPercent(inst.dailyChangePct),
                             style = MaterialTheme.typography.labelLarge,
@@ -236,6 +364,33 @@ fun SymbolSearchScreen(
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Honesty labels: experimental badge + data source + Jalali date / market closed
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    StatusPillBadge(
+                        text = "آزمایشی — تا اتمام اعتبارسنجی آماری",
+                        accentColor = GoldAccent
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "منبع داده: ${loaded.dataSourceLabelFa} • آخرین روز معاملاتی: ${JalaliCalendar.formatJalaliInt(loaded.dataDateInt)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyanBright,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = freshnessFa,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (JalaliCalendar.isSameAsToday(loaded.dataDateInt)) EmeraldAccent else GoldBright,
+                    fontWeight = FontWeight.SemiBold
+                )
 
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -341,6 +496,14 @@ fun SymbolSearchScreen(
                     }
                     StatusPillBadge(text = buyer.actionCode.labelFa, accentColor = buyerColor)
                 }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "آزمایشی — تا اتمام اعتبارسنجی آماری",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GoldBright,
+                    fontWeight = FontWeight.Bold
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -459,6 +622,14 @@ fun SymbolSearchScreen(
                     }
                     StatusPillBadge(text = holder.actionCode.labelFa, accentColor = holderColor)
                 }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "آزمایشی — تا اتمام اعتبارسنجی آماری",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GoldBright,
+                    fontWeight = FontWeight.Bold
+                )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -591,13 +762,27 @@ fun SymbolSearchScreen(
                         modifier = Modifier.padding(top = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        InteractiveCandlestickChart(
-                            candles = inst.candles,
-                            supportRial = inst.supportRial,
-                            resistanceRial = inst.resistanceRial,
-                            stopLossRial = inst.atrStopLossRial,
-                            unit = unit
+                        Text(
+                            text = "منبع کندل‌ها: ${loaded.dataSourceLabelFa} (اندپوینت candles) • تعداد کندل: ${PersianNormalizer.toPersianDigits(inst.candles.size.toString())}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyanBright
                         )
+                        if (inst.candles.isEmpty()) {
+                            Text(
+                                text = "داده کندل از سرور در دسترس نیست؛ نمودار رسم نمی‌شود.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = GoldBright,
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            InteractiveCandlestickChart(
+                                candles = inst.candles,
+                                supportRial = inst.supportRial,
+                                resistanceRial = inst.resistanceRial,
+                                stopLossRial = inst.atrStopLossRial,
+                                unit = unit
+                            )
+                        }
 
                         // Codal Monthly Sales Table
                         Text(
@@ -606,6 +791,13 @@ fun SymbolSearchScreen(
                             color = GoldBright,
                             fontWeight = FontWeight.Bold
                         )
+                        if (inst.codalReports.isEmpty()) {
+                            Text(
+                                text = "ردیف‌های جدول فروش ماهانه از سرور در دسترس نیست.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted
+                            )
+                        }
                         inst.codalReports.forEach { report ->
                             Row(
                                 modifier = Modifier
@@ -642,6 +834,8 @@ fun SymbolSearchScreen(
                 }
             }
         }
+
+        } // end if (loaded != null)
 
         item { Spacer(modifier = Modifier.height(14.dp)) }
     }

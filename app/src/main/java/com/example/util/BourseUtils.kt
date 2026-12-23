@@ -86,6 +86,13 @@ object CurrencyFormatter {
         return "${PersianNormalizer.toPersianDigits("$sign$num")}٪"
     }
 
+    /** Honest placeholder when the server has no evaluated number yet. */
+    fun formatPercentOrDash(pct: Double?, showPlus: Boolean = true): String =
+        if (pct == null) "—" else formatPercent(pct, showPlus)
+
+    fun formatPriceOrDash(rialAmount: Long?, unit: CurrencyUnit, showUnit: Boolean = true): String =
+        if (rialAmount == null) "—" else formatPrice(rialAmount, unit, showUnit)
+
     fun formatInteger(value: Long): String {
         return PersianNormalizer.toPersianDigits(formatWithCommas(value))
     }
@@ -164,6 +171,39 @@ object JalaliCalendar {
     }
 
     fun todayJalaliLabel(): String = formatEpochToJalali(System.currentTimeMillis())
+
+    /** Formats a YYYYMMDD Jalali integer from the server (e.g. 14051002) as ۱۴۰۵/۱۰/۰۲. */
+    fun formatJalaliInt(dateInt: Int?): String {
+        if (dateInt == null || dateInt <= 0) return "نامشخص"
+        val raw = dateInt.toString()
+        return if (raw.length == 8) {
+            PersianNormalizer.toPersianDigits("${raw.substring(0, 4)}/${raw.substring(4, 6)}/${raw.substring(6, 8)}")
+        } else {
+            PersianNormalizer.toPersianDigits(raw)
+        }
+    }
+
+    fun todayJalaliInt(): Int {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Tehran"))
+        val (jy, jm, jd) = gregorianToJalali(
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
+        return jy * 10000 + jm * 100 + jd
+    }
+
+    /** True when the last trading date returned by the server equals today's Tehran Jalali date. */
+    fun isSameAsToday(dateInt: Int?): Boolean = dateInt != null && dateInt == todayJalaliInt()
+
+    fun formatEpochToJalaliDateTime(epochMillis: Long): String {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Tehran")).apply {
+            timeInMillis = epochMillis
+        }
+        val hh = PersianNormalizer.toPersianDigits(String.format("%02d", cal.get(Calendar.HOUR_OF_DAY)))
+        val mm = PersianNormalizer.toPersianDigits(String.format("%02d", cal.get(Calendar.MINUTE)))
+        return "${formatEpochToJalali(epochMillis)} • $hh:$mm"
+    }
 }
 
 /**

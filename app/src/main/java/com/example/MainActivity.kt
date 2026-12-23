@@ -63,6 +63,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.BuildConfig
 import com.example.ui.components.EvidenceBottomSheet
 import com.example.ui.components.LuminousBeacon
 import com.example.ui.components.fintechAmbientBackground
@@ -131,6 +133,13 @@ fun BourseIntelligenceApp(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val symbolAnalysis by viewModel.selectedSymbolAnalysis.collectAsStateWithLifecycle()
+    val analysisLoading by viewModel.analysisLoading.collectAsStateWithLifecycle()
+    val analysisError by viewModel.analysisError.collectAsStateWithLifecycle()
+    val searchError by viewModel.searchError.collectAsStateWithLifecycle()
+    val instrumentCatalog by viewModel.instrumentCatalog.collectAsStateWithLifecycle()
+    val catalogQuery by viewModel.catalogQuery.collectAsStateWithLifecycle()
+    val portfolioLoading by viewModel.portfolioLoading.collectAsStateWithLifecycle()
+    val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
     val hotPicksState by viewModel.hotPicksState.collectAsStateWithLifecycle()
     val ledger by viewModel.ledgerPerformance.collectAsStateWithLifecycle()
     val systemHealth by viewModel.systemHealth.collectAsStateWithLifecycle()
@@ -147,6 +156,14 @@ fun BourseIntelligenceApp(
                 duration = SnackbarDuration.Short
             )
         }
+    }
+
+    // Show repository results (add/delete lot, server errors) as snackbar messages
+    LaunchedEffect(uiMessage) {
+        val message = uiMessage ?: return@LaunchedEffect
+        viewModel.consumeUiMessage()
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
     }
 
     // Back press on secondary tabs returns smoothly to Dashboard (Home)
@@ -256,26 +273,29 @@ fun BourseIntelligenceApp(
                                 MainTab.SEARCH -> SymbolSearchScreen(
                                     searchQuery = searchQuery,
                                     searchResults = searchResults,
+                                    searchError = searchError,
                                     analysis = symbolAnalysis,
+                                    isLoading = analysisLoading,
+                                    errorMessage = analysisError,
                                     unit = settings.currencyUnit,
                                     onQueryChange = { viewModel.updateSearchQuery(it) },
                                     onSelectSymbol = { viewModel.openSymbolAnalysis(it) },
+                                    onRetry = { viewModel.retrySymbolAnalysis() },
                                     onAddToPortfolio = { viewModel.selectTab(MainTab.PORTFOLIO) },
                                     onOpenEvidence = { viewModel.openEvidence(it) }
                                 )
                                 MainTab.PORTFOLIO -> PortfolioScreen(
                                     lots = activeLots,
                                     summary = portfolioSummary,
-                                    instruments = viewModel.allInstruments(),
+                                    instruments = instrumentCatalog,
+                                    catalogQuery = catalogQuery,
                                     unit = settings.currencyUnit,
+                                    isLoading = portfolioLoading,
+                                    onCatalogQueryChange = { viewModel.updateCatalogQuery(it) },
                                     onAddLot = { insCode, qty, price, notes ->
                                         viewModel.addPortfolioLot(insCode, qty, price, notes)
-                                        showToast("پله خرید جدید با موفقیت در سبد ثبت شد.")
                                     },
-                                    onDeleteLot = {
-                                        viewModel.deleteLot(it)
-                                        showToast("پله خرید از سبد حذف شد.")
-                                    },
+                                    onDeleteLot = { viewModel.deleteLot(it) },
                                     onOpenSymbol = { viewModel.openSymbolAnalysis(it) },
                                     onOpenEvidence = { viewModel.openEvidence(it) }
                                 )
@@ -291,10 +311,6 @@ fun BourseIntelligenceApp(
                                     },
                                     onToggleLiveFastApi = { enabled ->
                                         viewModel.setLiveFastApiMode(enabled)
-                                        showToast(
-                                            if (enabled) "اتصال زنده به سرور FastAPI فعال شد."
-                                            else "حالت شبیه‌ساز آفلاین بورس فعال شد."
-                                        )
                                     },
                                     onSaveServerUrl = { url ->
                                         viewModel.updateServerBaseUrl(url)
@@ -432,7 +448,7 @@ private fun BourseTopHeader(
                         size = 12.dp
                     )
                     Text(
-                        text = "${JalaliCalendar.todayJalaliLabel()} • ${if (isLiveMode) "سرور زنده FastAPI" else "شبیه‌ساز بورس تهران"}",
+                        text = "${JalaliCalendar.todayJalaliLabel()} • ${connectionLabel(isLiveMode)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isLiveMode) EmeraldAccent else CyanAccent,
                         fontWeight = FontWeight.SemiBold,
@@ -468,6 +484,12 @@ private fun UnitPillChip(label: String, selected: Boolean) {
             fontWeight = FontWeight.ExtraBold
         )
     }
+}
+
+private fun connectionLabel(isLiveMode: Boolean): String = when {
+    isLiveMode -> "سرور زنده FastAPI"
+    BuildConfig.DEBUG -> "آفلاین آزمایشی (فقط دیباگ)"
+    else -> "سرور زنده FastAPI"
 }
 
 private fun tabIcons(tab: MainTab): Pair<ImageVector, ImageVector> = when (tab) {

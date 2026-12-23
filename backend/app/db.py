@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS portfolio_lots (
     buy_date_utc TEXT NOT NULL,
     notes TEXT,
     is_active INTEGER NOT NULL DEFAULT 1,
+    stop_loss_rial INTEGER,
+    high_water_mark_rial INTEGER,
     created_at TEXT NOT NULL
 );
 
@@ -108,6 +110,21 @@ CREATE TABLE IF NOT EXISTS provider_health (
     last_success_utc TEXT,
     last_error TEXT
 );
+
+CREATE TABLE IF NOT EXISTS market_history (
+    ins_code TEXT NOT NULL,
+    d_even INTEGER NOT NULL,
+    open REAL, high REAL, low REAL, close REAL, volume REAL,
+    adjusted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (ins_code, d_even)
+);
+
+CREATE TABLE IF NOT EXISTS backfill_progress (
+    ins_code TEXT PRIMARY KEY,
+    last_date_int INTEGER,
+    bars_upserted INTEGER NOT NULL DEFAULT 0,
+    completed_at TEXT NOT NULL
+);
 """
 
 
@@ -160,6 +177,19 @@ def db_conn() -> Iterator[sqlite3.Connection]:
 def init_db() -> None:
     with db_conn() as conn:
         conn.executescript(SCHEMA_SQL)
+        _run_idempotent_migrations(conn)
+
+
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def _run_idempotent_migrations(conn: sqlite3.Connection) -> None:
+    """Add columns introduced in later releases to existing databases (safe to re-run)."""
+    _ensure_column(conn, "portfolio_lots", "stop_loss_rial", "INTEGER")
+    _ensure_column(conn, "portfolio_lots", "high_water_mark_rial", "INTEGER")
 
 
 # ---------------- Portfolio Lots ----------------
@@ -173,6 +203,7 @@ def insert_portfolio_lot(
     fee_paid_rial: int,
     notes: Optional[str] = None,
     buy_date_utc: Optional[str] = None,
+    stop_loss_rial: Optional[int] = None,
 ) -> Dict[str, Any]:
     now_iso = utc_now_iso()
     buy_iso = buy_date_utc or now_iso
@@ -181,10 +212,21 @@ def insert_portfolio_lot(
             """
             INSERT INTO portfolio_lots (
                 ins_code, ticker, company_name, quantity, buy_price_rial,
-                fee_paid_rial, buy_date_utc, notes, is_active, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                fee_paid_rial, buy_date_utc, notes, is_active, stop_loss_rial, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
-            (ins_code, ticker, company_name, quantity, buy_price_rial, fee_paid_rial, buy_iso, notes, now_iso),
+            (
+                ins_code,
+                ticker,
+                company_name,
+                quantity,
+                buy_price_rial,
+                fee_paid_rial,
+                buy_iso,
+                notes,
+                stop_loss_rial,
+                now_iso,
+            ),
         )
         lot_id = int(cur.lastrowid)
         row = conn.execute("SELECT * FROM portfolio_lots WHERE id = ?", (lot_id,)).fetchone()
@@ -212,6 +254,60 @@ def soft_delete_lot(lot_id: int) -> bool:
             (lot_id,),
         )
         return cur.rowcount > 0
+
+
+def get_portfolio_lot(lot_id: int) -> Optional[Dict[str, Any]]:
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM portfolio_lots WHERE id = ? AND is_active = 1",
+            (lot_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_lot_stop_loss_ratchet(lot_id: int, new_stop_loss_rial: int) -> tuple[str, Optional[Dict[str, Any]]]:
+    """Raise a lot's stop-loss (ratchet up only).
+
+    Returns (status, lot): status is "ok", "not_found", or "not_increased". A NULL stop
+    loss can be initialized with any positive value; afterwards only larger values pass.
+    """
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM portfolio_lots WHERE id = ? AND is_active = 1",
+            (lot_id,),
+        ).fetchone()
+        if row is None:
+            return "not_found", None
+        current = row["stop_loss_rial"]
+        if current is not None and int(new_stop_loss_rial) <= int(current):
+            return "not_increased", dict(row)
+        conn.execute(
+            "UPDATE portfolio_lots SET stop_loss_rial = ? WHERE id = ?",
+            (int(new_stop_loss_rial), lot_id),
+        )
+        updated = conn.execute("SELECT * FROM portfolio_lots WHERE id = ?", (lot_id,)).fetchone()
+        return "ok", dict(updated)
+
+
+def update_lot_high_water_mark(lot_id: int, price_rial: int) -> Optional[int]:
+    """Update high-water mark monotonically (never decreases)."""
+    with db_conn() as conn:
+        conn.execute(
+            """
+            UPDATE portfolio_lots
+            SET high_water_mark_rial = CASE
+                WHEN high_water_mark_rial IS NULL OR high_water_mark_rial < ? THEN ?
+                ELSE high_water_mark_rial
+            END
+            WHERE id = ? AND is_active = 1
+            """,
+            (int(price_rial), int(price_rial), lot_id),
+        )
+        row = conn.execute(
+            "SELECT high_water_mark_rial FROM portfolio_lots WHERE id = ?",
+            (lot_id,),
+        ).fetchone()
+        return int(row["high_water_mark_rial"]) if row and row["high_water_mark_rial"] is not None else None
 
 
 # ---------------- Instruments Cache ----------------
@@ -418,6 +514,30 @@ def list_ledger_entries(limit: int = 60) -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
+def list_all_ledger_entries() -> List[Dict[str, Any]]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM recommendation_ledger ORDER BY created_at DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def list_unfinished_ledger_entries() -> List[Dict[str, Any]]:
+    """Every ledger entry that still misses at least one evaluation horizon (no LIMIT)."""
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM recommendation_ledger
+            WHERE eval_5d_return_pct IS NULL
+               OR eval_20d_return_pct IS NULL
+               OR eval_60d_return_pct IS NULL
+               OR benchmark_20d_pct IS NULL
+            ORDER BY created_at ASC
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def update_ledger_eval(
     entry_id: str,
     eval_5d: Optional[float] = None,
@@ -437,6 +557,234 @@ def update_ledger_eval(
             """,
             (eval_5d, eval_20d, eval_60d, benchmark_20d, entry_id),
         )
+
+
+# ---------------- Market History ----------------
+
+def upsert_market_history_rows(
+    ins_code: str,
+    rows: List[Dict[str, Any]],
+    adjusted: int = 0,
+) -> int:
+    """Insert or refresh daily candles. Existing adjusted rows keep prices and their flag."""
+    if not rows:
+        return 0
+    payload = []
+    for r in rows:
+        d_even = int(r["date_int"])
+        close = float(r["close"])
+        if d_even <= 0 or close <= 0:
+            continue
+        payload.append(
+            (
+                ins_code,
+                d_even,
+                float(r.get("open") or close),
+                float(r.get("high") or close),
+                float(r.get("low") or close),
+                close,
+                float(r.get("volume") or 0.0),
+                int(adjusted),
+            )
+        )
+    if not payload:
+        return 0
+    with db_conn() as conn:
+        conn.executemany(
+            """
+            INSERT INTO market_history (ins_code, d_even, open, high, low, close, volume, adjusted)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(ins_code, d_even) DO UPDATE SET
+                open = CASE WHEN market_history.adjusted = 1 THEN market_history.open ELSE excluded.open END,
+                high = CASE WHEN market_history.adjusted = 1 THEN market_history.high ELSE excluded.high END,
+                low = CASE WHEN market_history.adjusted = 1 THEN market_history.low ELSE excluded.low END,
+                close = CASE WHEN market_history.adjusted = 1 THEN market_history.close ELSE excluded.close END,
+                volume = excluded.volume
+            """,
+            payload,
+        )
+    return len(payload)
+
+
+def list_market_history(
+    ins_code: str,
+    limit: Optional[int] = None,
+    before_d_even: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Chronological (oldest -> newest) daily candles from the server history table."""
+    with db_conn() as conn:
+        clauses = ["ins_code = ?"]
+        params: List[Any] = [ins_code]
+        if before_d_even is not None:
+            clauses.append("d_even < ?")
+            params.append(int(before_d_even))
+        where = " AND ".join(clauses)
+        if limit is not None:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM (
+                    SELECT * FROM market_history WHERE {where} ORDER BY d_even DESC LIMIT ?
+                ) ORDER BY d_even ASC
+                """,
+                (*params, int(limit)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT * FROM market_history WHERE {where} ORDER BY d_even ASC",
+                params,
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def list_market_history_after(
+    ins_code: str,
+    after_d_even: int,
+    limit: int,
+) -> List[Dict[str, Any]]:
+    """First `limit` candles strictly after `after_d_even`, chronological."""
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM market_history
+            WHERE ins_code = ? AND d_even > ?
+            ORDER BY d_even ASC LIMIT ?
+            """,
+            (ins_code, int(after_d_even), int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def apply_history_adjustment(ins_code: str, before_d_even: int, factor: float) -> int:
+    """Scale pre-ex-date candles by `factor` and flag them adjusted=1 (idempotent)."""
+    if factor <= 0:
+        return 0
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM market_history WHERE ins_code = ? AND d_even < ? AND adjusted = 0",
+            (ins_code, int(before_d_even)),
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                """
+                UPDATE market_history
+                SET open = ?, high = ?, low = ?, close = ?, adjusted = 1
+                WHERE ins_code = ? AND d_even = ?
+                """,
+                (
+                    round(float(row["open"] or 0.0) * factor, 4),
+                    round(float(row["high"] or 0.0) * factor, 4),
+                    round(float(row["low"] or 0.0) * factor, 4),
+                    round(float(row["close"] or 0.0) * factor, 4),
+                    ins_code,
+                    int(row["d_even"]),
+                ),
+            )
+        return len(rows)
+
+
+def get_close_on_or_before(ins_code: str, d_even: int) -> Optional[float]:
+    with db_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT close FROM market_history
+            WHERE ins_code = ? AND d_even <= ?
+            ORDER BY d_even DESC LIMIT 1
+            """,
+            (ins_code, int(d_even)),
+        ).fetchone()
+        return float(row["close"]) if row and row["close"] is not None else None
+
+
+def get_latest_market_history_date() -> Optional[int]:
+    with db_conn() as conn:
+        row = conn.execute("SELECT MAX(d_even) AS max_d FROM market_history").fetchone()
+        if row is None or row["max_d"] is None:
+            return None
+        return int(row["max_d"])
+
+
+def get_recent_trading_dates(limit: int = 5) -> List[int]:
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT d_even FROM market_history ORDER BY d_even DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        return [int(r["d_even"]) for r in rows]
+
+
+def get_recent_volume_rows(per_symbol_rows: int = 21) -> Dict[str, List[tuple[int, float]]]:
+    """Per-symbol newest-first (d_even, volume) rows for the 20-day volume ratio."""
+    with db_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT ins_code, d_even, volume FROM (
+                SELECT ins_code, d_even, volume,
+                       ROW_NUMBER() OVER (PARTITION BY ins_code ORDER BY d_even DESC) AS rn
+                FROM market_history
+                WHERE volume > 0
+            ) WHERE rn <= ?
+            ORDER BY ins_code ASC, d_even DESC
+            """,
+            (int(per_symbol_rows),),
+        ).fetchall()
+    result: Dict[str, List[tuple[int, float]]] = {}
+    for r in rows:
+        result.setdefault(str(r["ins_code"]), []).append((int(r["d_even"]), float(r["volume"])))
+    return result
+
+
+def get_instruments_with_history_gaps(recent_dates: List[int]) -> List[str]:
+    """Symbols missing at least one of the most recent global trading dates."""
+    if not recent_dates:
+        return []
+    placeholders = ",".join("?" for _ in recent_dates)
+    with db_conn() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT i.ins_code AS ins_code, COUNT(DISTINCT h.d_even) AS covered
+            FROM instruments_cache i
+            LEFT JOIN market_history h
+              ON h.ins_code = i.ins_code AND h.d_even IN ({placeholders})
+            GROUP BY i.ins_code
+            HAVING covered < ?
+            ORDER BY i.ins_code ASC
+            """,
+            (*recent_dates, len(recent_dates)),
+        ).fetchall()
+        return [str(r["ins_code"]) for r in rows]
+
+
+def mark_backfill_progress(ins_code: str, last_date_int: Optional[int], bars_upserted: int) -> None:
+    with db_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO backfill_progress (ins_code, last_date_int, bars_upserted, completed_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(ins_code) DO UPDATE SET
+                last_date_int = excluded.last_date_int,
+                bars_upserted = excluded.bars_upserted,
+                completed_at = excluded.completed_at
+            """,
+            (ins_code, last_date_int, int(bars_upserted), utc_now_iso()),
+        )
+
+
+def list_completed_backfill_codes() -> set[str]:
+    with db_conn() as conn:
+        rows = conn.execute("SELECT ins_code FROM backfill_progress").fetchall()
+        return {str(r["ins_code"]) for r in rows}
+
+
+def list_all_instrument_codes() -> List[str]:
+    with db_conn() as conn:
+        rows = conn.execute("SELECT ins_code FROM instruments_cache ORDER BY ins_code ASC").fetchall()
+        return [str(r["ins_code"]) for r in rows]
+
+
+def delete_all_analysis_cache() -> int:
+    with db_conn() as conn:
+        cur = conn.execute("DELETE FROM analysis_cache")
+        return cur.rowcount
 
 
 # ---------------- Provider Health ----------------

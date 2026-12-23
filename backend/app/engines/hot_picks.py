@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import AsyncIterator, List, Tuple
+from typing import AsyncIterator, List, Optional, Tuple
 
 from ..adapters.codal import CodalAdapter
 from ..adapters.commodities import CommoditiesAdapter
@@ -64,10 +64,15 @@ def detect_market_regime(snapshots: List[MarketSnapshot]) -> MarketRegimeDto:
     )
 
 
-def _select_horizon_candidates(
+async def _select_horizon_candidates(
+    tsetmc: TsetmcAdapter,
     snapshots: List[MarketSnapshot],
 ) -> Tuple[List[MarketSnapshot], List[MarketSnapshot], List[MarketSnapshot]]:
-    """Filter ~800 symbols down to 6 candidates per horizon (18 total)."""
+    """Filter ~800 symbols down to 6 candidates per horizon (18 total).
+
+    Individual/legal (حقیقی/حقوقی) flow is enriched for every liquid candidate BEFORE
+    selection and ranking, so the flow factors actually influence the funnel.
+    """
     liquid = [
         s
         for s in snapshots
@@ -78,6 +83,8 @@ def _select_horizon_candidates(
     ]
     if not liquid:
         return [], [], []
+
+    await asyncio.gather(*(tsetmc.enrich_client_type(s) for s in liquid))
 
     # Horizon 1: Intraday (OPEN, NOT buy-queue locked, momentum & value)
     intraday_pool = [s for s in liquid if not s.is_buy_queue_locked]
@@ -111,33 +118,50 @@ class HotPicksEngine:
         commodities: CommoditiesAdapter,
         news: NewsAdapter,
         llm: DualPathLLMAdapter,
+        scan_lock: Optional[asyncio.Lock] = None,
     ) -> None:
         self._tsetmc = tsetmc
         self._codal = codal
         self._commodities = commodities
         self._news = news
         self._llm = llm
+        self._scan_lock = scan_lock
+
+    async def _emit_cached(self, cached: dict) -> AsyncIterator[str]:
+        yield _sse_event(
+            "stage",
+            {
+                "percent": 100,
+                "step_id": "RISK_GUARD",
+                "status": "DONE",
+                "message_fa": "نتیجه کش‌شده تازه (کمتر از ۳۰ دقیقه پیش) بارگذاری شد.",
+                "eta_seconds": 0,
+            },
+        )
+        yield _sse_event("ai_thought", {"delta": "نمایش آخرین اسکن زنده کش‌شده برای جلوگیری از فشار روی کدال."})
+        yield _sse_event("final_result", cached)
 
     async def stream_hot_picks(self, force: bool = False) -> AsyncIterator[str]:
-        settings = get_settings()
         cache_key = "hot_picks:latest"
-
         if not force:
             cached = get_cached_analysis(cache_key)
             if cached:
-                yield _sse_event(
-                    "stage",
-                    {
-                        "percent": 100,
-                        "step_id": "RISK_GUARD",
-                        "status": "DONE",
-                        "message_fa": "نتیجه کش‌شده تازه (کمتر از ۳۰ دقیقه پیش) بارگذاری شد.",
-                        "eta_seconds": 0,
-                    },
-                )
-                yield _sse_event("ai_thought", {"delta": "نمایش آخرین اسکن زنده کش‌شده برای جلوگیری از فشار روی کدال."})
-                yield _sse_event("final_result", cached)
+                async for ev in self._emit_cached(cached):
+                    yield ev
                 return
+
+        # Single-flight: never run two live scans at the same time
+        if self._scan_lock is None:
+            async for ev in self._stream_live_scan():
+                yield ev
+            return
+        async with self._scan_lock:
+            async for ev in self._stream_live_scan():
+                yield ev
+
+    async def _stream_live_scan(self) -> AsyncIterator[str]:
+        settings = get_settings()
+        cache_key = "hot_picks:latest"
 
         # STAGE 1: MARKET_FILTER
         yield _sse_event(
@@ -150,9 +174,9 @@ class HotPicksEngine:
                 "eta_seconds": 18,
             },
         )
-        snapshots = await self._tsetmc.fetch_market_watch(force=force)
+        snapshots = await self._tsetmc.fetch_market_watch(force=True)
         regime = detect_market_regime(snapshots)
-        c_intraday, c_short, c_medium = _select_horizon_candidates(snapshots)
+        c_intraday, c_short, c_medium = await _select_horizon_candidates(self._tsetmc, snapshots)
         unique_candidates = {s.ins_code: s for s in (c_intraday + c_short + c_medium)}
         yield _sse_event(
             "ai_thought",
@@ -178,8 +202,7 @@ class HotPicksEngine:
         macro = await self._commodities.get_macro_snapshot()
         tech_map = {}
         for ins_code, snap in unique_candidates.items():
-            await self._tsetmc.enrich_client_type(snap)
-            bars = await self._tsetmc.fetch_daily_history(ins_code, days=90)
+            bars = await self._tsetmc.fetch_daily_history(ins_code, days=120)
             tech_map[ins_code] = analyze_technicals(bars, snap.close_price_rial, snap.volume_ratio)
         await asyncio.sleep(0.05)
 
@@ -214,7 +237,8 @@ class HotPicksEngine:
             )
             codal_map[ins_code] = disclosures
             peers = sector_pe_buckets.get(snap.sector_name, [])
-            sector_pe = round(sum(peers) / float(len(peers)), 2) if len(peers) >= 3 else 7.2
+            # Fewer than 3 industry peers -> honest None (never a default 7.2)
+            sector_pe = round(sum(peers) / float(len(peers)), 2) if len(peers) >= 3 else None
             fund_map[ins_code] = evaluate_fundamentals(snap.market_type, snap.pe, sector_pe, disclosures)
 
         # STAGE 4: WEB_NEWS
@@ -343,6 +367,7 @@ class HotPicksEngine:
                 ticker=snap.ticker,
                 company_name=snap.company_name,
                 current_price_rial=price,
+                data_date=snap.data_date,
                 confluence_score=score,
                 safety_badge=badge,
                 entry_zone_rial=[int(round(price * 0.99)), int(round(price * 1.006))],

@@ -14,8 +14,6 @@ import com.example.data.model.HotPicksResult
 import com.example.data.model.HotPicksSseEvent
 import com.example.data.model.ImpactDirection
 import com.example.data.model.InstrumentInfo
-import com.example.data.model.LedgerPerformanceSummary
-import com.example.data.model.LedgerRecord
 import com.example.data.model.MarketRegime
 import com.example.data.model.MarketType
 import com.example.data.model.Metrics3D
@@ -60,46 +58,6 @@ object TseMarketSimulator {
                 PersianNormalizer.normalizeQuery(inst.sectorName).contains(q) ||
                 PersianNormalizer.normalizeQuery(inst.marketType.labelFa).contains(q)
         }
-    }
-
-    fun defaultFatherLots(): List<PortfolioLotEntity> {
-        val now = System.currentTimeMillis()
-        val dayMs = 86_400_000L
-        return listOf(
-            // فولاد: سود مطمئن و روند سالم -> نگهداری میان‌مدت
-            PortfolioLotEntity(
-                insCode = "46348559193224090",
-                ticker = "فولاد",
-                companyName = "فولاد مبارکه اصفهان",
-                quantity = 25_000,
-                buyPriceRial = 4_950,
-                feePaidRial = BourseMath.estimatedBuyFeeRial(25_000, 4_950),
-                buyDateEpoch = now - (12 * dayMs),
-                notes = "پله اصلی سرمایه‌گذاری"
-            ),
-            // فملی: نزدیک مقاومت مهم با سود مناسب -> فروش پله‌ای / نگهداری با حد ضرر متحرک
-            PortfolioLotEntity(
-                insCode = "35425587644337450",
-                ticker = "فملی",
-                companyName = "ملی صنایع مس ایران",
-                quantity = 18_000,
-                buyPriceRial = 7_620,
-                feePaidRial = BourseMath.estimatedBuyFeeRial(18_000, 7_620),
-                buyDateEpoch = now - (4 * dayMs),
-                notes = "پله اول پس از گزارش کدال"
-            ),
-            // خساپا: در ضرر و روند نزولی -> فعال شدن قفل سخت منع میانگین‌کم‌کردن!
-            PortfolioLotEntity(
-                insCode = "44891482026867833",
-                ticker = "خساپا",
-                companyName = "سایپا",
-                quantity = 40_000,
-                buyPriceRial = 2_480,
-                feePaidRial = BourseMath.estimatedBuyFeeRial(40_000, 2_480),
-                buyDateEpoch = now - (2 * dayMs),
-                notes = "خرید قبلی بدون حد ضرر"
-            )
-        )
     }
 
     fun analyzeSymbol(
@@ -465,98 +423,6 @@ object TseMarketSimulator {
             intradayHours = intraday,
             shortTermDays = shortTerm,
             mediumTerm45d = mediumTerm
-        )
-    }
-
-    fun getLedgerPerformance(): LedgerPerformanceSummary {
-        val records = listOf(
-            LedgerRecord(
-                id = "rec-101",
-                sourceLabelFa = "پیشنهاد میان‌مدت",
-                ticker = "فولاد",
-                actionLabelFa = "خرید پله‌ای",
-                confluenceScore = 88,
-                dateJalali = "۱۴۰۵/۰۸/۱۲",
-                eval5dPct = 4.6,
-                eval20dPct = 14.8,
-                eval60dPct = 23.4,
-                benchmark20dPct = 5.2
-            ),
-            LedgerRecord(
-                id = "rec-102",
-                sourceLabelFa = "پیشنهاد کوتاه‌مدت",
-                ticker = "فملی",
-                actionLabelFa = "ورود سریع",
-                confluenceScore = 85,
-                dateJalali = "۱۴۰۵/۰۸/۲۰",
-                eval5dPct = 5.2,
-                eval20dPct = 12.1,
-                eval60dPct = 19.8,
-                benchmark20dPct = 4.8
-            ),
-            LedgerRecord(
-                id = "rec-103",
-                sourceLabelFa = "پیشنهاد کوتاه‌مدت",
-                ticker = "شپنا",
-                actionLabelFa = "خرید پله‌ای",
-                confluenceScore = 82,
-                dateJalali = "۱۴۰۵/۰۸/۲۷",
-                eval5dPct = 3.8,
-                eval20dPct = 10.4,
-                eval60dPct = 16.5,
-                benchmark20dPct = 4.1
-            ),
-            LedgerRecord(
-                id = "rec-104",
-                sourceLabelFa = "نوسان چند ساعته",
-                ticker = "اهرم",
-                actionLabelFa = "نوسان کنترل‌شده",
-                confluenceScore = 84,
-                dateJalali = "۱۴۰۵/۰۹/۰۳",
-                eval5dPct = 6.1,
-                eval20dPct = 9.5,
-                eval60dPct = 14.2,
-                benchmark20dPct = 3.9
-            ),
-            LedgerRecord(
-                id = "rec-105",
-                sourceLabelFa = "هشدار ضدضرر",
-                ticker = "ذوب",
-                actionLabelFa = "احتیاط / حد ضرر",
-                confluenceScore = 71,
-                dateJalali = "۱۴۰۵/۰۹/۰۸",
-                eval5dPct = -1.9,
-                eval20dPct = -2.4,
-                eval60dPct = 1.2,
-                benchmark20dPct = 3.5
-            ),
-            LedgerRecord(
-                id = "rec-106",
-                sourceLabelFa = "پیشنهاد میان‌مدت",
-                ticker = "فخوز",
-                actionLabelFa = "خرید پله‌ای",
-                confluenceScore = 83,
-                dateJalali = "۱۴۰۵/۰۹/۱۲",
-                eval5dPct = 4.1,
-                eval20dPct = 11.7,
-                eval60dPct = 18.0,
-                benchmark20dPct = 4.0
-            )
-        )
-        val avg5 = records.map { it.eval5dPct }.average()
-        val avg20 = records.map { it.eval20dPct }.average()
-        val avg60 = records.map { it.eval60dPct }.average()
-        val bench20 = records.map { it.benchmark20dPct }.average()
-        val winRate = (records.count { it.eval20dPct > 0 }.toDouble() / records.size) * 100.0
-
-        return LedgerPerformanceSummary(
-            winRatePct = winRate,
-            avg5dReturnPct = avg5,
-            avg20dReturnPct = avg20,
-            avg60dReturnPct = avg60,
-            tedpix20dBenchmarkPct = bench20,
-            alphaVsIndexPct = avg20 - bench20,
-            records = records
         )
     }
 

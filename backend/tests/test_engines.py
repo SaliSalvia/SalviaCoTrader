@@ -242,9 +242,10 @@ class TestDecisionAndRumorEngines(unittest.TestCase):
         raw = [
             RawNewsItem(
                 title="شایعه افزایش سرمایه ۱۰۰ درصدی فولاد مبارکه",
+                summary="",
                 url=f"https://example.com/{i}",
                 source_name=f"channel_{i}",
-                is_credible=False,
+                is_credible_media=False,
             )
             for i in range(5)
         ]
@@ -253,13 +254,17 @@ class TestDecisionAndRumorEngines(unittest.TestCase):
             url="https://codal.ir/denial",
             category="DENIAL",
             sentiment="NEGATIVE",
-            published_at="1405/09/25",
+            publish_date_fa="1405/09/25",
         )
         report = verify_and_cluster_news(raw, [denial])
+        # The official Codal denial itself is kept as evidence alongside the news clusters.
+        official = [it for it in report.items if it.tier == "OFFICIAL_CODAL"]
+        rumor_clusters = [it for it in report.items if it.tier != "OFFICIAL_CODAL"]
+        self.assertEqual(len(official), 1)
         # 5 identical copies must cluster into 1 item marked CONTRADICTED
-        self.assertEqual(len(report.items), 1)
-        self.assertEqual(report.items[0].tier, "CONTRADICTED")
-        self.assertEqual(report.items[0].corroboration_count, 5)
+        self.assertEqual(len(rumor_clusters), 1)
+        self.assertEqual(rumor_clusters[0].tier, "CONTRADICTED")
+        self.assertEqual(rumor_clusters[0].corroboration_count, 5)
 
 
 if __name__ == "__main__":
