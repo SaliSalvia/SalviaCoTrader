@@ -545,6 +545,57 @@ class TestApiPhase1(_TempDbMixin, unittest.TestCase):
             )
             self.assertEqual(gone.status_code, 404)
 
+    def test_post_close_job_inserts_todays_row_into_market_history(self) -> None:
+        from app.adapters.tsetmc import CandleBar, MarketSnapshot
+        from app.main import _job_post_close_scan
+
+        client, app, _, _ = self._client()
+
+        class _FakeWatchTsetmc:
+            async def fetch_market_watch(self, force: bool = False):
+                return [
+                    MarketSnapshot(
+                        ins_code="46348559193224090",
+                        ticker="فولاد",
+                        company_name="فولاد مبارکه",
+                        volume=2500,
+                        base_volume=1,
+                        data_date=14051002,
+                        last_price_rial=1050,
+                        close_price_rial=1040,
+                    ),
+                    # Not traded today (volume == 0) -> must not receive a history row
+                    MarketSnapshot(
+                        ins_code="999",
+                        ticker="بدون‌معامله",
+                        company_name="شرکت آزمایشی",
+                        volume=0,
+                        base_volume=1,
+                        data_date=14051002,
+                    ),
+                ]
+
+            async def fetch_daily_history(self, ins_code, days=3, force=False):
+                return [
+                    CandleBar(date_int=14051001, open=1000.0, high=1010.0, low=990.0, close=1000.0, volume=1000.0, last_price=1000.0),
+                    CandleBar(date_int=14051002, open=1030.0, high=1060.0, low=1020.0, close=1040.0, volume=2500.0, last_price=1050.0),
+                ]
+
+        with client:
+            app.state.tsetmc = _FakeWatchTsetmc()
+            asyncio.run(_job_post_close_scan(app))
+
+        # Real SQL query against the SQLite file written by the job
+        conn = sqlite3.connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT ins_code, d_even, close, volume, adjusted FROM market_history ORDER BY ins_code, d_even"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(rows, [("46348559193224090", 14051002, 1040.0, 2500.0, 0)])
+        self.assertEqual(db.list_market_history("999"), [])
+
     def test_candles_endpoint_reads_server_history(self) -> None:
         client, _, _, _ = self._client()
         headers = {"Authorization": f"Bearer {self.TOKEN}"}
