@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 from xml.etree import ElementTree
 
 import httpx
@@ -29,10 +29,11 @@ class RawNewsItem:
 
 
 class NewsAdapter:
-    def __init__(self) -> None:
+    def __init__(self, client: Optional[httpx.AsyncClient] = None) -> None:
         settings = get_settings()
         self._cache: TTLCache = TTLCache(maxsize=64, ttl=900)
         self._timeout = settings.http_timeout_sec
+        self._client = client
 
     async def fetch_rss_news(self, limit: int = 45) -> List[RawNewsItem]:
         if "rss_all" in self._cache:
@@ -41,14 +42,12 @@ class NewsAdapter:
         settings = get_settings()
         items: List[RawNewsItem] = []
         t0 = time.perf_counter()
-        async with httpx.AsyncClient(
-            timeout=self._timeout,
-            follow_redirects=True,
-            headers={"User-Agent": "BourseIntelligence/2.1 (+RSS Reader)"},
-        ) as client:
+        rss_headers = {"User-Agent": "BourseIntelligence/2.2 (+RSS Reader)"}
+
+        async def _collect(client: httpx.AsyncClient) -> None:
             async def _fetch_one(feed_url: str) -> List[RawNewsItem]:
                 try:
-                    resp = await client.get(feed_url)
+                    resp = await client.get(feed_url, headers=rss_headers, timeout=self._timeout)
                     if resp.status_code != 200:
                         return []
                     return self._parse_rss_xml(resp.text, feed_url)
@@ -59,6 +58,12 @@ class NewsAdapter:
             results = await asyncio.gather(*(_fetch_one(u) for u in settings.rss_feeds), return_exceptions=False)
             for batch in results:
                 items.extend(batch)
+
+        if self._client is not None:
+            await _collect(self._client)
+        else:
+            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
+                await _collect(client)
 
         latency = int((time.perf_counter() - t0) * 1000)
         if items:
@@ -86,34 +91,35 @@ class NewsAdapter:
 
     async def _search_tavily(self, query: str) -> List[RawNewsItem]:
         settings = get_settings()
+        body = {
+            "api_key": settings.tavily_api_key,
+            "query": query,
+            "search_depth": "basic",
+            "max_results": 5,
+        }
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                resp = await client.post(
-                    "https://api.tavily.com/search",
-                    json={
-                        "api_key": settings.tavily_api_key,
-                        "query": query,
-                        "search_depth": "basic",
-                        "max_results": 5,
-                    },
+            if self._client is not None:
+                resp = await self._client.post("https://api.tavily.com/search", json=body, timeout=self._timeout)
+            else:
+                async with httpx.AsyncClient(timeout=self._timeout) as client:
+                    resp = await client.post("https://api.tavily.com/search", json=body)
+            if resp.status_code != 200:
+                return []
+            results = resp.json().get("results") or []
+            return [
+                RawNewsItem(
+                    title=str(r.get("title") or "").strip(),
+                    summary=str(r.get("content") or "")[:240],
+                    source_name="WebSearch",
+                    url=str(r.get("url") or "https://codal.ir"),
+                    is_credible_media=any(
+                        d in str(r.get("url") or "")
+                        for d in ("sena.ir", "codal.ir", "donya-e-eqtesad.com", "irna.ir", "boursenews.ir")
+                    ),
                 )
-                if resp.status_code != 200:
-                    return []
-                results = resp.json().get("results") or []
-                return [
-                    RawNewsItem(
-                        title=str(r.get("title") or "").strip(),
-                        summary=str(r.get("content") or "")[:240],
-                        source_name="WebSearch",
-                        url=str(r.get("url") or "https://codal.ir"),
-                        is_credible_media=any(
-                            d in str(r.get("url") or "")
-                            for d in ("sena.ir", "codal.ir", "donya-e-eqtesad.com", "irna.ir", "boursenews.ir")
-                        ),
-                    )
-                    for r in results
-                    if r.get("title")
-                ]
+                for r in results
+                if r.get("title")
+            ]
         except Exception as exc:
             logger.debug("Tavily search failed: %s", exc)
             return []

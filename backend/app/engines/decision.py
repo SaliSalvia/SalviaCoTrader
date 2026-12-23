@@ -35,18 +35,21 @@ def compute_orderbook_flow_score(snapshot: MarketSnapshot) -> int:
     score = 55
     if snapshot.is_sell_queue_locked:
         return 15
-    if snapshot.buyer_power_ratio >= 2.0:
-        score += 22
-    elif snapshot.buyer_power_ratio >= 1.5:
-        score += 14
-    elif snapshot.buyer_power_ratio < 0.85:
-        score -= 16
-    if snapshot.real_money_flow_billion_toman >= 15:
-        score += 16
-    elif snapshot.real_money_flow_billion_toman >= 3:
-        score += 9
-    elif snapshot.real_money_flow_billion_toman <= -10:
-        score -= 16
+    # Missing client-type data stays neutral — no fabricated 1.0 buyer power
+    if snapshot.buyer_power_ratio is not None:
+        if snapshot.buyer_power_ratio >= 2.0:
+            score += 22
+        elif snapshot.buyer_power_ratio >= 1.5:
+            score += 14
+        elif snapshot.buyer_power_ratio < 0.85:
+            score -= 16
+    if snapshot.real_money_flow_billion_toman is not None:
+        if snapshot.real_money_flow_billion_toman >= 15:
+            score += 16
+        elif snapshot.real_money_flow_billion_toman >= 3:
+            score += 9
+        elif snapshot.real_money_flow_billion_toman <= -10:
+            score -= 16
     if snapshot.is_buy_queue_locked:
         score -= 5  # Locked buy queue reduces execution probability
     return max(10, min(96, score))
@@ -104,10 +107,20 @@ def build_evidence_bundle(
     news: VerifiedNewsReport,
 ) -> EvidenceBundle:
     flow_bits = [
-        f"قدرت خریدار حقیقی {snapshot.buyer_power_ratio:.2f}",
-        f"تراز پول حقیقی {snapshot.real_money_flow_billion_toman:+.1f} میلیارد تومان",
+        (
+            f"قدرت خریدار حقیقی {snapshot.buyer_power_ratio:.2f}"
+            if snapshot.buyer_power_ratio is not None
+            else "قدرت خریدار حقیقی: داده در دسترس نیست"
+        ),
+        (
+            f"تراز پول حقیقی {snapshot.real_money_flow_billion_toman:+.1f} میلیارد تومان"
+            if snapshot.real_money_flow_billion_toman is not None
+            else "تراز پول حقیقی: داده در دسترس نیست"
+        ),
     ]
-    if snapshot.is_buy_queue_locked:
+    if not snapshot.queue_status_known:
+        flow_bits.append("وضعیت صف خرید/فروش از این منبع قابل تشخیص نیست")
+    elif snapshot.is_buy_queue_locked:
         flow_bits.append("قفل در صف خرید")
     elif snapshot.is_sell_queue_locked:
         flow_bits.append("هشدار: قفل در صف فروش")
@@ -142,7 +155,9 @@ def evaluate_dual_role_analysis(
     owned_lots: List[Dict],
 ) -> SymbolAnalysisResponse:
     settings = get_settings()
-    price = max(snapshot.last_price_rial, snapshot.close_price_rial, 1)
+    # Live entry/alert price is the last trade; daily technical levels use closing bars.
+    price = snapshot.last_price_rial if snapshot.last_price_rial > 0 else max(snapshot.close_price_rial, 1)
+    volume_ratio = snapshot.volume_ratio if snapshot.volume_ratio is not None else tech.volume_ratio_20d
     flow_score = compute_orderbook_flow_score(snapshot)
     rr_ratio, rr_score = compute_risk_reward_score(price, tech.resistance_rial, tech.atr_stop_loss_rial)
     confluence = calculate_confluence_score(
@@ -176,7 +191,7 @@ def evaluate_dual_role_analysis(
     elif news.has_unverified_only and confluence < 82:
         buyer_action = "WAIT"
         guardrail_note = "قانون اعتبارسنجی خبر: شایعه تاییدنشده به‌تنهایی مجوز خرید نمی‌دهد."
-    elif confluence >= 84 and snapshot.volume_ratio >= 1.7 and not snapshot.is_buy_queue_locked and rr_ratio >= 1.8:
+    elif confluence >= 84 and volume_ratio >= 1.7 and not snapshot.is_buy_queue_locked and rr_ratio >= 1.8:
         buyer_action = "BUY_NOW"
     elif confluence >= settings.safe_confluence_threshold and rr_ratio >= 1.5:
         buyer_action = "SCALE_IN"
@@ -277,6 +292,9 @@ def evaluate_dual_role_analysis(
         company_name=snapshot.company_name,
         market_type=snapshot.market_type if snapshot.market_type in ("BOURSE", "FARABOURSE", "ETF", "FUND") else "BOURSE",
         current_price_rial=price,
+        last_price_rial=snapshot.last_price_rial,
+        close_price_rial=snapshot.close_price_rial,
+        data_date=snapshot.data_date,
         daily_change_pct=snapshot.daily_change_pct,
         metrics_3d=Metrics3D(
             data_quality_pct=tech.data_quality_pct,
@@ -304,6 +322,9 @@ def evaluate_dual_role_analysis(
             "ichimoku_kijun": tech.ichimoku_kijun,
             "atr_14": tech.atr_14,
             "volume_ratio_20d": tech.volume_ratio_20d,
+            "support_rial": tech.support_rial,
+            "resistance_rial": tech.resistance_rial,
+            "atr_stop_loss_rial": tech.atr_stop_loss_rial,
         },
         generated_at_utc=utc_now_iso(),
         data_sources=[snapshot.source_used, "codal", "rss_cluster"],

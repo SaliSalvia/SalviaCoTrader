@@ -42,9 +42,12 @@ def _env_list(key: str, default: List[str]) -> List[str]:
 @dataclass(frozen=True)
 class Settings:
     app_name: str = "Bourse Intelligence API"
-    app_version: str = "2.1.0"
+    app_version: str = "2.2.0"
     api_prefix: str = "/api/v1"
-    environment: str = field(default_factory=lambda: os.getenv("ENVIRONMENT", "production"))
+    # Production deployments MUST set ENVIRONMENT=production explicitly and provide
+    # API_ACCESS_TOKEN; startup refuses to run production without a token. When the
+    # variable is unset (local dev, CI smoke tests) the app runs in development mode.
+    environment: str = field(default_factory=lambda: os.getenv("ENVIRONMENT", "development").strip().lower())
     debug: bool = field(default_factory=lambda: _env_bool("DEBUG", False))
 
     # Storage (Runflare persistent volume at /data)
@@ -52,7 +55,7 @@ class Settings:
     static_dist_dir: str = field(default_factory=lambda: os.getenv("STATIC_DIST_DIR", "/app/static"))
     news_retention_days: int = field(default_factory=lambda: _env_int("NEWS_RETENTION_DAYS", 60))
 
-    # CORS (Android WebView, Capacitor, local dev, and user .ir domain)
+    # CORS: explicit origin list only (no wildcard/regex).
     cors_origins: List[str] = field(
         default_factory=lambda: _env_list(
             "CORS_ORIGINS",
@@ -73,6 +76,18 @@ class Settings:
     min_safe_gross_upside_pct: float = 2.8
     safe_confluence_threshold: int = 75
     max_risk_per_trade_pct: float = 1.0
+
+    # Tehran market calendar (all configurable; verify official exchange hours before deploy)
+    tehran_tz: str = field(default_factory=lambda: os.getenv("TEHRAN_TZ", "Asia/Tehran"))
+    market_open_time: str = field(default_factory=lambda: os.getenv("MARKET_OPEN_TIME", "09:00"))
+    market_close_time: str = field(default_factory=lambda: os.getenv("MARKET_CLOSE_TIME", "12:30"))
+    market_weekdays: List[str] = field(
+        default_factory=lambda: _env_list("MARKET_WEEKDAYS", ["sat", "sun", "mon", "tue", "wed"])
+    )
+    # Endpoint rate limiting (in-memory, per bearer token)
+    api_rate_limit_per_minute: int = field(default_factory=lambda: _env_int("API_RATE_LIMIT_PER_MINUTE", 60))
+    # Minimum spacing between requests to cdn.tsetmc.com (anti-block)
+    tsetmc_min_interval_sec: float = field(default_factory=lambda: _env_float("TSETMC_MIN_INTERVAL_SEC", 0.5))
 
     # Rate Limiting & Caching (Protect Runflare IP from Codal blocks)
     codal_min_interval_sec: float = field(default_factory=lambda: _env_float("CODAL_MIN_INTERVAL_SEC", 2.6))
@@ -109,7 +124,7 @@ class Settings:
     s3_access_key: str = field(default_factory=lambda: os.getenv("S3_ACCESS_KEY", "").strip())
     s3_secret_key: str = field(default_factory=lambda: os.getenv("S3_SECRET_KEY", "").strip())
 
-    # Optional API Auth Token (recommended when exposed on public .ir domain)
+    # Mandatory Bearer token in production (startup fails when ENVIRONMENT=production and empty)
     api_access_token: str = field(default_factory=lambda: os.getenv("API_ACCESS_TOKEN", "").strip())
 
     # HTTP Client defaults

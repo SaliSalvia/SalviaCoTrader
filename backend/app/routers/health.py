@@ -3,14 +3,33 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from ..db import get_disk_free_gb, list_provider_health
-from ..schemas import HealthProviderDto, SystemHealthDto
+from ..db import get_disk_free_gb, list_active_lots, list_provider_health
+from ..schemas import HealthProviderDto, StopLossHealthDto, SystemHealthDto
 from ..utils import utc_now_iso
 
 router = APIRouter(tags=["system"])
 
 _DEFAULT_PROVIDERS = ("tsetmc", "brsapi", "codal", "commodities", "news_search", "ai_engine")
 _VALID_STATUSES = {"CONNECTED", "DELAYED", "RATE_LIMITED", "FAILED"}
+
+
+def _stop_loss_health() -> StopLossHealthDto:
+    lots = list_active_lots()
+    uncovered_ids = [int(lot["id"]) for lot in lots if lot.get("stop_loss_rial") is None]
+    covered = len(lots) - len(uncovered_ids)
+    if not lots:
+        message = "هنوز لات فعالی ثبت نشده است."
+    elif uncovered_ids:
+        message = f"{len(uncovered_ids)} لات فعال بدون حد ضرر است (stop_loss_rial ثبت نشده)."
+    else:
+        message = "همه لات‌های فعال حد ضرر ذخیره‌شده دارند."
+    return StopLossHealthDto(
+        active_lots=len(lots),
+        covered_lots=covered,
+        uncovered_lots=len(uncovered_ids),
+        uncovered_lot_ids=uncovered_ids,
+        message_fa=message,
+    )
 
 
 @router.get("/system/health", response_model=SystemHealthDto)
@@ -60,5 +79,6 @@ async def get_system_health() -> SystemHealthDto:
         status="ok",
         disk_free_gb=get_disk_free_gb(),
         providers=providers,
+        stop_loss=_stop_loss_health(),
         checked_at_utc=utc_now_iso(),
     )

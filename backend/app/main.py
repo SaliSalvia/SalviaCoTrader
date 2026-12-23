@@ -1,14 +1,20 @@
 """Main FastAPI entrypoint for Bourse Intelligence backend (Runflare-optimized)."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import hmac
 import logging
 import os
+import time
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Deque, Dict, Optional
+from zoneinfo import ZoneInfo
 
+import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
@@ -23,20 +29,35 @@ from .adapters.codal import CodalAdapter
 from .adapters.commodities import CommoditiesAdapter
 from .adapters.llm import DualPathLLMAdapter
 from .adapters.news import NewsAdapter
-from .adapters.tsetmc import TsetmcAdapter
+from .adapters.tsetmc import CandleBar, TsetmcAdapter
 from .config import get_settings
 from .db import (
     create_compressed_backup,
+    delete_all_analysis_cache,
+    get_close_on_or_before,
+    get_instruments_with_history_gaps,
+    get_recent_trading_dates,
     init_db,
     list_active_lots,
-    list_ledger_entries,
+    list_market_history_after,
+    list_unfinished_ledger_entries,
     purge_old_news_and_cache,
     update_ledger_eval,
+    update_lot_high_water_mark,
+    upsert_market_history_rows,
 )
 from .engines.hot_picks import HotPicksEngine
-from .engines.technical import analyze_technicals
+from .engines.portfolio_risk import evaluate_lots_against_last_prices
 from .routers import analysis, health, hot_picks, instruments, ledger, portfolio
-from .utils import format_rial_fa, net_pnl_pct, utc_now
+from .utils import (
+    format_rial_fa,
+    is_market_hours,
+    jalali_date_int_for,
+    net_pnl_pct,
+    tehran_now,
+    utc_now,
+    utc_now_iso,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,9 +65,222 @@ logging.basicConfig(
 )
 logger = logging.getLogger("bourse.main")
 
+# TEDPIX overall index ins_code used as the ledger benchmark
+INDEX_INS_CODE = "32097828799138957"
+
+
+def _bar_to_row(bar: CandleBar) -> Dict[str, float]:
+    return {
+        "date_int": bar.date_int,
+        "open": bar.open,
+        "high": bar.high,
+        "low": bar.low,
+        "close": bar.close,
+        "volume": bar.volume,
+    }
+
+
+async def _job_morning_cache_refresh(app: FastAPI) -> None:
+    """08:45 Tehran — warm the market-watch cache before the trading session opens."""
+    try:
+        snapshots = await app.state.tsetmc.fetch_market_watch(force=True)
+        logger.info("Morning market watch refresh completed: %d symbols.", len(snapshots))
+    except Exception as exc:
+        logger.warning("Morning market watch refresh failed: %s", type(exc).__name__)
+
+
+async def _update_market_history_locked(app: FastAPI) -> tuple[int, int]:
+    """Append today's candle for symbols traded today (volume > 0). Caller holds scan_lock."""
+    tsetmc: TsetmcAdapter = app.state.tsetmc
+    snapshots = await tsetmc.fetch_market_watch(force=True)
+    traded = [s for s in snapshots if s.volume > 0]
+    symbols_done = 0
+    bars_upserted = 0
+    for snap in traded:
+        bars = await tsetmc.fetch_daily_history(snap.ins_code, days=3, force=True)
+        if not bars:
+            continue
+        # Only the current day's candle is appended here; gaps are healed by the weekly job.
+        upserted = upsert_market_history_rows(snap.ins_code, [_bar_to_row(bars[-1])])
+        if upserted:
+            symbols_done += 1
+            bars_upserted += upserted
+    return symbols_done, bars_upserted
+
+
+async def _job_post_close_scan(app: FastAPI) -> None:
+    """13:00 Tehran — incremental history update, clear stale analysis cache, refresh hot picks."""
+    try:
+        async with app.state.scan_lock:
+            symbols_done, bars_upserted = await _update_market_history_locked(app)
+        purged = delete_all_analysis_cache()
+        logger.info(
+            "Post-close history update: %d symbols, %d candles; %d cached analyses invalidated.",
+            symbols_done,
+            bars_upserted,
+            purged,
+        )
+    except Exception as exc:
+        logger.warning("Post-close history update failed: %s", type(exc).__name__)
+        return
+
+    # Warm the hot-picks cache so the next app visit gets fresh, honest results.
+    try:
+        async for _ in app.state.hot_picks_engine.stream_hot_picks(force=True):
+            pass
+    except Exception as exc:
+        logger.warning("Post-close hot picks scan failed: %s", type(exc).__name__)
+
+
+async def _job_weekly_history_gap_fill(app: FastAPI) -> None:
+    """Friday — full refresh (60 days) only for symbols that have gaps in recent history."""
+    try:
+        async with app.state.scan_lock:
+            recent = get_recent_trading_dates(limit=5)
+            if not recent:
+                logger.info("Weekly history gap fill skipped: market_history is empty.")
+                return
+            codes = get_instruments_with_history_gaps(recent)
+            tsetmc: TsetmcAdapter = app.state.tsetmc
+            refreshed = 0
+            for code in codes:
+                bars = await tsetmc.fetch_daily_history(code, days=60, force=True)
+                if bars and upsert_market_history_rows(code, [_bar_to_row(b) for b in bars]):
+                    refreshed += 1
+        logger.info("Weekly history gap fill: %d of %d gap symbols refreshed.", refreshed, len(codes))
+    except Exception as exc:
+        logger.warning("Weekly history gap fill failed: %s", type(exc).__name__)
+
+
+def _created_jalali_date(created_at: str, tz_name: str) -> Optional[int]:
+    try:
+        dt = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return jalali_date_int_for(dt, tz_name)
+    except Exception:
+        return None
+
+
+async def _job_evaluate_ledger(app: FastAPI) -> None:
+    """Evaluate ALL unfinished ledger picks from market_history closes at the 5/20/60th
+    trading day after the recommendation (never the price of the day the job happens to run).
+    """
+    settings = get_settings()
+    entries = list_unfinished_ledger_entries()
+    if not entries:
+        return
+
+    updated = 0
+    for entry in entries:
+        try:
+            created_d = _created_jalali_date(str(entry.get("created_at") or ""), settings.tehran_tz)
+            price_then = int(entry.get("price_at_rec_rial") or 0)
+            if created_d is None or price_then <= 0:
+                continue
+            ins_code = str(entry["ins_code"])
+
+            new_5: Optional[float] = None
+            new_20: Optional[float] = None
+            new_60: Optional[float] = None
+            new_bench_20: Optional[float] = None
+
+            if entry.get("eval_5d_return_pct") is None:
+                rows = list_market_history_after(ins_code, created_d, limit=5)
+                if len(rows) >= 5 and rows[4].get("close"):
+                    close_5 = int(round(float(rows[4]["close"])))
+                    new_5 = round(
+                        net_pnl_pct(
+                            price_then,
+                            close_5,
+                            settings.buy_commission_rate,
+                            settings.sell_commission_and_tax_rate,
+                        ),
+                        2,
+                    )
+            if entry.get("eval_20d_return_pct") is None:
+                rows = list_market_history_after(ins_code, created_d, limit=20)
+                if len(rows) >= 20 and rows[19].get("close"):
+                    close_20 = int(round(float(rows[19]["close"])))
+                    new_20 = round(
+                        net_pnl_pct(
+                            price_then,
+                            close_20,
+                            settings.buy_commission_rate,
+                            settings.sell_commission_and_tax_rate,
+                        ),
+                        2,
+                    )
+            if entry.get("eval_60d_return_pct") is None:
+                rows = list_market_history_after(ins_code, created_d, limit=60)
+                if len(rows) >= 60 and rows[59].get("close"):
+                    close_60 = int(round(float(rows[59]["close"])))
+                    new_60 = round(
+                        net_pnl_pct(
+                            price_then,
+                            close_60,
+                            settings.buy_commission_rate,
+                            settings.sell_commission_and_tax_rate,
+                        ),
+                        2,
+                    )
+            if entry.get("benchmark_20d_pct") is None:
+                idx_base = get_close_on_or_before(INDEX_INS_CODE, created_d)
+                idx_after = list_market_history_after(INDEX_INS_CODE, created_d, limit=20)
+                if idx_base and len(idx_after) >= 20 and idx_after[19].get("close"):
+                    idx_end = float(idx_after[19]["close"])
+                    new_bench_20 = round(((idx_end - idx_base) / idx_base) * 100.0, 2)
+
+            if any(v is not None for v in (new_5, new_20, new_60, new_bench_20)):
+                update_ledger_eval(
+                    entry_id=str(entry["id"]),
+                    eval_5d=new_5,
+                    eval_20d=new_20,
+                    eval_60d=new_60,
+                    benchmark_20d=new_bench_20,
+                )
+                updated += 1
+        except Exception:
+            continue
+    logger.info("Ledger evaluation: %d unfinished entries checked, %d updated.", len(entries), updated)
+
+
+async def _job_portfolio_stop_loss_check(app: FastAPI) -> None:
+    """Per-lot stop-loss check using the stored stop-loss (no re-analysis of technicals).
+
+    Runs only during configured Tehran market hours. Updates each lot's high-water mark
+    and sends a Bale alert when last_price <= stored stop_loss_rial.
+    """
+    settings = get_settings()
+    now_local = tehran_now(settings.tehran_tz)
+    if not is_market_hours(
+        now_local,
+        settings.market_open_time,
+        settings.market_close_time,
+        settings.market_weekdays,
+    ):
+        return
+
+    lots = list_active_lots()
+    if not lots:
+        return
+
+    tsetmc: TsetmcAdapter = app.state.tsetmc
+    snapshots = await tsetmc.fetch_market_watch(force=True)
+    last_price_by_code = {
+        s.ins_code: int(s.last_price_rial) for s in snapshots if s.last_price_rial > 0
+    }
+    evaluation = evaluate_lots_against_last_prices(lots, last_price_by_code, format_rial_fa)
+    for lot_id, new_hwm in evaluation.high_water_updates.items():
+        update_lot_high_water_mark(lot_id, new_hwm)
+
+    bale: BaleAdapter = app.state.bale
+    if evaluation.alerts and bale.is_configured():
+        await bale.send_message("هشدار حد ضرر سبد:\n" + "\n".join(evaluation.alerts))
+
 
 async def _job_nightly_maintenance(app: FastAPI) -> None:
-    """Purge old news/cache and ship compressed SQLite WAL backup to Bale."""
+    """23:30 Tehran — purge old news/cache and ship compressed SQLite WAL backup to Bale."""
     settings = get_settings()
     try:
         removed = purge_old_news_and_cache(settings.news_retention_days)
@@ -73,137 +307,114 @@ async def _job_nightly_maintenance(app: FastAPI) -> None:
                     pass
 
 
-async def _job_evaluate_ledger(app: FastAPI) -> None:
-    """Compute honest 5/20/60-day net returns (after 1.25% TSE fee) for recorded picks."""
-    settings = get_settings()
-    tsetmc: TsetmcAdapter = app.state.tsetmc
-    now = utc_now()
-    entries = list_ledger_entries(limit=120)
-    if not entries:
-        return
-
-    snapshots = await tsetmc.fetch_market_watch()
-    snap_map = {s.ins_code: s for s in snapshots}
-
-    # Fetch real 20-trading-day return for overall index proxy (TEDPIX: 32097828799138957)
-    bench_20d: float | None = None
-    try:
-        idx_bars = await tsetmc.fetch_daily_history("32097828799138957", days=30)
-        if len(idx_bars) >= 21 and idx_bars[-21].close > 0:
-            bench_20d = round(((idx_bars[-1].close - idx_bars[-21].close) / idx_bars[-21].close) * 100.0, 2)
-    except Exception:
-        bench_20d = None
-
-    for entry in entries:
-        try:
-            created = datetime.fromisoformat(str(entry["created_at"]).replace("Z", "+00:00"))
-            age_days = (now - created.astimezone(timezone.utc)).days
-            if age_days < 5:
-                continue
-            snap = snap_map.get(str(entry["ins_code"]))
-            if not snap or snap.close_price_rial <= 0:
-                continue
-            price_then = int(entry["price_at_rec_rial"])
-            net_ret = round(
-                net_pnl_pct(
-                    price_then,
-                    snap.close_price_rial,
-                    settings.buy_commission_rate,
-                    settings.sell_commission_and_tax_rate,
-                ),
-                2,
-            )
-            update_ledger_eval(
-                entry_id=str(entry["id"]),
-                eval_5d=net_ret if age_days >= 5 and entry.get("eval_5d_return_pct") is None else None,
-                eval_20d=net_ret if age_days >= 20 and entry.get("eval_20d_return_pct") is None else None,
-                eval_60d=net_ret if age_days >= 60 and entry.get("eval_60d_return_pct") is None else None,
-                benchmark_20d=bench_20d if age_days >= 20 and entry.get("benchmark_20d_pct") is None else None,
-            )
-        except Exception:
-            continue
-
-
-async def _job_portfolio_stop_loss_check(app: FastAPI) -> None:
-    """Alert on Bale if any active holding breaches its ATR stop-loss during market hours."""
-    bale: BaleAdapter = app.state.bale
-    if not bale.is_configured():
-        return
-
-    # Tehran trading hours: Sat–Wed 09:00–12:30 IRST (UTC+3:30 => ~05:30–09:00 UTC)
-    now_utc = utc_now()
-    # Python weekday: Mon=0..Sun=6; Tehran Sat-Wed is {5, 6, 0, 1, 2}
-    if now_utc.weekday() not in {5, 6, 0, 1, 2}:
-        return
-    hhmm = now_utc.hour * 100 + now_utc.minute
-    if not (530 <= hhmm <= 915):
-        return
-
-    lots = list_active_lots()
-    if not lots:
-        return
-
-    tsetmc: TsetmcAdapter = app.state.tsetmc
-    snapshots = await tsetmc.fetch_market_watch()
-    snap_map = {s.ins_code: s for s in snapshots}
-    seen_codes = set()
-    alerts = []
-
-    for lot in lots:
-        code = str(lot["ins_code"])
-        if code in seen_codes:
-            continue
-        seen_codes.add(code)
-        snap = snap_map.get(code)
-        if not snap or snap.is_halted or snap.close_price_rial <= 0:
-            continue
-        bars = await tsetmc.fetch_daily_history(code, days=60)
-        tech = analyze_technicals(bars, snap.close_price_rial, snap.volume_ratio)
-        if snap.close_price_rial <= tech.atr_stop_loss_rial:
-            alerts.append(
-                f"⚠️ {snap.ticker}: قیمت {format_rial_fa(snap.close_price_rial)} ریال "
-                f"به حد ضرر ATR ({format_rial_fa(tech.atr_stop_loss_rial)} ریال) رسیده است."
-            )
-
-    if alerts:
-        await bale.send_message("هشدار ضدضرر سبد:\n" + "\n".join(alerts))
-
-
 def create_app() -> FastAPI:
     settings = get_settings()
+    prefix = settings.api_prefix
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # Production must never start without a bearer token.
+        if settings.environment == "production" and not settings.api_access_token:
+            raise RuntimeError("API_ACCESS_TOKEN is required in production")
+
         init_db()
 
-        app.state.tsetmc = TsetmcAdapter()
-        app.state.codal = CodalAdapter()
-        app.state.commodities = CommoditiesAdapter()
-        app.state.news = NewsAdapter()
-        app.state.llm = DualPathLLMAdapter()
-        app.state.bale = BaleAdapter()
+        # One shared connection pool for every adapter (closed on shutdown).
+        shared_client = httpx.AsyncClient(
+            timeout=settings.http_timeout_sec,
+            limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+            follow_redirects=True,
+        )
+        app.state.http_client = shared_client
+        app.state.scan_lock = asyncio.Lock()
+        app.state.tsetmc = TsetmcAdapter(client=shared_client)
+        app.state.codal = CodalAdapter(client=shared_client)
+        app.state.commodities = CommoditiesAdapter(client=shared_client)
+        app.state.news = NewsAdapter(client=shared_client)
+        app.state.llm = DualPathLLMAdapter(client=shared_client)
+        app.state.bale = BaleAdapter(client=shared_client)
         app.state.hot_picks_engine = HotPicksEngine(
             tsetmc=app.state.tsetmc,
             codal=app.state.codal,
             commodities=app.state.commodities,
             news=app.state.news,
             llm=app.state.llm,
+            scan_lock=app.state.scan_lock,
         )
 
         scheduler: AsyncIOScheduler | None = None
         if settings.enable_scheduler:
-            scheduler = AsyncIOScheduler(timezone="UTC")
-            scheduler.add_job(_job_nightly_maintenance, "cron", hour=20, minute=30, args=[app], id="nightly_backup")
-            scheduler.add_job(_job_evaluate_ledger, "cron", hour=10, minute=15, args=[app], id="ledger_eval")
-            scheduler.add_job(_job_portfolio_stop_loss_check, "interval", minutes=20, args=[app], id="stop_loss_watch")
+            # Iran has no DST since 2022; zoneinfo still resolves the correct offset.
+            scheduler = AsyncIOScheduler(timezone=ZoneInfo(settings.tehran_tz))
+            scheduler.add_job(
+                _job_morning_cache_refresh,
+                "cron",
+                hour=8,
+                minute=45,
+                args=[app],
+                id="morning_refresh",
+                max_instances=1,
+                coalesce=True,
+            )
+            scheduler.add_job(
+                _job_post_close_scan,
+                "cron",
+                hour=13,
+                minute=0,
+                args=[app],
+                id="post_close_scan",
+                max_instances=1,
+                coalesce=True,
+            )
+            scheduler.add_job(
+                _job_evaluate_ledger,
+                "cron",
+                hour=14,
+                minute=0,
+                args=[app],
+                id="ledger_eval",
+                max_instances=1,
+                coalesce=True,
+            )
+            scheduler.add_job(
+                _job_nightly_maintenance,
+                "cron",
+                hour=23,
+                minute=30,
+                args=[app],
+                id="nightly_backup",
+                max_instances=1,
+                coalesce=True,
+            )
+            scheduler.add_job(
+                _job_weekly_history_gap_fill,
+                "cron",
+                day_of_week="fri",
+                hour=10,
+                minute=0,
+                args=[app],
+                id="weekly_history_gap_fill",
+                max_instances=1,
+                coalesce=True,
+            )
+            scheduler.add_job(
+                _job_portfolio_stop_loss_check,
+                "interval",
+                minutes=20,
+                args=[app],
+                id="stop_loss_watch",
+                max_instances=1,
+                coalesce=True,
+            )
             scheduler.start()
-            logger.info("APScheduler started with 3 lightweight maintenance jobs.")
+            logger.info("APScheduler started (timezone=%s) with 6 maintenance jobs.", settings.tehran_tz)
 
         try:
             yield
         finally:
             if scheduler and scheduler.running:
                 scheduler.shutdown(wait=False)
+            await shared_client.aclose()
 
     app = FastAPI(
         title=settings.app_name,
@@ -213,14 +424,61 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # Explicit CORS origins only — no origin regex/wildcard.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_origin_regex=r"^https://([a-z0-9-]+\.)*[a-z0-9-]+\.ir$",
         allow_credentials=False,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Accept"],
     )
+
+    # In-memory sliding-window rate limit for /analysis and /hot-picks, keyed per token.
+    rate_buckets: Dict[str, Deque[float]] = {}
+    rate_lock = asyncio.Lock()
+    rate_limit = max(1, settings.api_rate_limit_per_minute)
+    rate_window_sec = 60.0
+    protected_prefixes = (f"{prefix}/analysis", f"{prefix}/hot-picks")
+
+    def _rate_key(request: Request) -> str:
+        auth_header = request.headers.get("Authorization", "")
+        token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        if token:
+            return "tok:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+        host = request.client.host if request.client else "unknown"
+        return f"ip:{host}"
+
+    # Registered BEFORE auth so the auth middleware stays outermost (401 for bad tokens).
+    @app.middleware("http")
+    async def rate_limit_middleware(request: Request, call_next):
+        path = request.url.path
+        if request.method == "OPTIONS" or not any(
+            path == p or path.startswith(p + "/") for p in protected_prefixes
+        ):
+            return await call_next(request)
+        now = time.monotonic()
+        key = _rate_key(request)
+        async with rate_lock:
+            bucket = rate_buckets.get(key)
+            if bucket is None:
+                bucket = deque()
+                rate_buckets[key] = bucket
+            while bucket and now - bucket[0] >= rate_window_sec:
+                bucket.popleft()
+            if len(bucket) >= rate_limit:
+                retry_after = max(1, int(rate_window_sec - (now - bucket[0])))
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "تعداد درخواست‌ها بیش از حد مجاز است؛ کمی بعد دوباره تلاش کنید."},
+                    headers={"Retry-After": str(retry_after)},
+                )
+            bucket.append(now)
+            if len(rate_buckets) > 1024:
+                stale_keys = [k for k, v in rate_buckets.items() if not v or now - v[-1] >= rate_window_sec]
+                for k in stale_keys:
+                    if k != key:
+                        rate_buckets.pop(k, None)
+        return await call_next(request)
 
     if settings.api_access_token:
         expected_token = settings.api_access_token
@@ -231,8 +489,8 @@ def create_app() -> FastAPI:
             # Health check, preflight, and static assets stay accessible
             if (
                 request.method == "OPTIONS"
-                or path == f"{settings.api_prefix}/system/health"
-                or not path.startswith(settings.api_prefix)
+                or path == f"{prefix}/system/health"
+                or not path.startswith(prefix)
             ):
                 return await call_next(request)
 
@@ -242,7 +500,6 @@ def create_app() -> FastAPI:
                 return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
             return await call_next(request)
 
-    prefix = settings.api_prefix
     app.include_router(health.router, prefix=prefix)
     app.include_router(portfolio.router, prefix=prefix)
     app.include_router(instruments.router, prefix=prefix)

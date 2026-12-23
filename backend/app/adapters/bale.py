@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+from typing import Optional
 
 import httpx
 
@@ -12,6 +13,9 @@ logger = logging.getLogger(__name__)
 
 
 class BaleAdapter:
+    def __init__(self, client: Optional[httpx.AsyncClient] = None) -> None:
+        self._client = client
+
     def is_configured(self) -> bool:
         settings = get_settings()
         return bool(settings.bale_bot_token and settings.bale_chat_id)
@@ -22,12 +26,19 @@ class BaleAdapter:
         settings = get_settings()
         url = f"https://tapi.bale.ai/bot{settings.bale_bot_token}/sendMessage"
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
+            if self._client is not None:
+                resp = await self._client.post(
                     url,
                     json={"chat_id": settings.bale_chat_id, "text": text},
+                    timeout=10.0,
                 )
-                return resp.status_code == 200
+            else:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(
+                        url,
+                        json={"chat_id": settings.bale_chat_id, "text": text},
+                    )
+            return resp.status_code == 200
         except Exception as exc:
             logger.warning("Bale alert failed: %s", exc)
             return False
@@ -38,14 +49,15 @@ class BaleAdapter:
         settings = get_settings()
         url = f"https://tapi.bale.ai/bot{settings.bale_bot_token}/sendDocument"
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                with open(gz_path, "rb") as f:
-                    resp = await client.post(
-                        url,
-                        data={"chat_id": settings.bale_chat_id, "caption": caption},
-                        files={"document": (os.path.basename(gz_path), f, "application/gzip")},
-                    )
-                    return resp.status_code == 200
+            with open(gz_path, "rb") as f:
+                payload = {"chat_id": settings.bale_chat_id, "caption": caption}
+                files = {"document": (os.path.basename(gz_path), f, "application/gzip")}
+                if self._client is not None:
+                    resp = await self._client.post(url, data=payload, files=files, timeout=30.0)
+                else:
+                    async with httpx.AsyncClient(timeout=30.0) as client:
+                        resp = await client.post(url, data=payload, files=files)
+                return resp.status_code == 200
         except Exception as exc:
             logger.warning("Bale backup upload failed: %s", exc)
             return False

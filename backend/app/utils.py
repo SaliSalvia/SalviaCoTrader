@@ -4,7 +4,9 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import datetime, timezone
-from typing import Iterable, Set
+from statistics import median as _statistics_median
+from typing import Iterable, Optional, Sequence, Set
+from zoneinfo import ZoneInfo
 
 
 _ARABIC_TO_PERSIAN = str.maketrans(
@@ -42,6 +44,101 @@ def utc_now() -> datetime:
 
 def utc_now_iso() -> str:
     return utc_now().isoformat().replace("+00:00", "Z")
+
+
+def tehran_tz(tz_name: str = "Asia/Tehran") -> ZoneInfo:
+    """Return the exchange timezone via zoneinfo (no hardcoded +03:30 offset)."""
+    return ZoneInfo(tz_name)
+
+
+def tehran_now(tz_name: str = "Asia/Tehran") -> datetime:
+    return datetime.now(tehran_tz(tz_name))
+
+
+def gregorian_to_jalali(gy: int, gm: int, gd: int) -> tuple[int, int, int]:
+    """Convert a Gregorian date to the Jalali (Solar Hijri) calendar."""
+    g_days_in_month = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+    gy2 = gy + 1 if gm > 2 else gy
+    days = (
+        355666
+        + (365 * gy)
+        + ((gy2 + 3) // 4)
+        - ((gy2 + 99) // 100)
+        + ((gy2 + 399) // 400)
+        + gd
+        + g_days_in_month[gm - 1]
+    )
+    jy = -1595 + (33 * (days // 12053))
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm = 1 + (days // 31)
+        jd = 1 + (days % 31)
+    else:
+        jm = 7 + ((days - 186) // 30)
+        jd = 1 + ((days - 186) % 30)
+    return jy, jm, jd
+
+
+def jalali_date_int_for(dt: datetime, tz_name: str = "Asia/Tehran") -> int:
+    """Return YYYYMMDD in the Jalali calendar (same format as TSETMC dEven)."""
+    local = dt.astimezone(tehran_tz(tz_name)) if dt.tzinfo else dt.replace(tzinfo=tehran_tz(tz_name))
+    jy, jm, jd = gregorian_to_jalali(local.year, local.month, local.day)
+    return jy * 10000 + jm * 100 + jd
+
+
+_FA_WEEKDAY_TO_PYTHON = {
+    "sat": 5,
+    "sun": 6,
+    "mon": 0,
+    "tue": 1,
+    "wed": 2,
+    "thu": 3,
+    "fri": 4,
+}
+
+
+def parse_hhmm(value: str) -> int:
+    """Convert 'HH:MM' to minutes since midnight; raises ValueError on bad input."""
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid HH:MM time: {value!r}")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Invalid HH:MM time: {value!r}")
+    return hour * 60 + minute
+
+
+def parse_market_weekdays(names: Iterable[str]) -> Set[int]:
+    result: Set[int] = set()
+    for raw in names:
+        key = raw.strip().lower()[:3]
+        if key in _FA_WEEKDAY_TO_PYTHON:
+            result.add(_FA_WEEKDAY_TO_PYTHON[key])
+    return result
+
+
+def is_market_hours(
+    now_local: datetime,
+    open_hhmm: str,
+    close_hhmm: str,
+    weekdays: Iterable[str],
+) -> bool:
+    """True only inside configured market hours on configured weekdays."""
+    if now_local.weekday() not in parse_market_weekdays(weekdays):
+        return False
+    minutes = now_local.hour * 60 + now_local.minute
+    return parse_hhmm(open_hhmm) <= minutes <= parse_hhmm(close_hhmm)
+
+
+def median_or_none(values: Sequence[float]) -> Optional[float]:
+    if not values:
+        return None
+    return round(float(_statistics_median(values)), 2)
 
 
 def normalize_persian(text: str) -> str:
@@ -129,3 +226,25 @@ def net_expected_profit_pct(
         return 0.0
     gross_pct = ((target_rial - entry_rial) / float(entry_rial)) * 100.0
     return round(gross_pct - (round_trip_rate * 100.0), 2)
+
+
+def average_prior_volume(
+    rows_newest_first: Sequence[tuple[int, float]],
+    data_date: Optional[int],
+    lookback: int = 20,
+) -> Optional[float]:
+    """Average volume of the `lookback` trading days strictly before `data_date`.
+
+    `rows_newest_first` holds (d_even, volume) pairs ordered newest first. Returns None
+    when fewer than `lookback` positive-volume days exist — never a fabricated 1.0.
+    """
+    prior = [
+        float(volume)
+        for d_even, volume in rows_newest_first
+        if volume is not None
+        and float(volume) > 0
+        and (data_date is None or d_even < data_date)
+    ][:lookback]
+    if len(prior) < lookback:
+        return None
+    return sum(prior) / float(lookback)

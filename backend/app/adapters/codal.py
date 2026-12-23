@@ -9,7 +9,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
-from typing import List
+from typing import List, Optional
 
 import httpx
 from cachetools import TTLCache
@@ -63,10 +63,11 @@ def classify_codal_letter(title: str) -> tuple[str, str]:
 
 
 class CodalAdapter:
-    def __init__(self) -> None:
+    def __init__(self, client: Optional[httpx.AsyncClient] = None) -> None:
         settings = get_settings()
         self._min_interval = max(2.5, settings.codal_min_interval_sec)
         self._timeout = settings.http_timeout_sec
+        self._client = client
         self._cache: TTLCache = TTLCache(maxsize=250, ttl=settings.codal_cache_ttl_sec)
         self._rate_lock = asyncio.Lock()
         self._last_request_ts: float = 0.0
@@ -116,39 +117,42 @@ class CodalAdapter:
             "search": "true",
         }
         try:
-            async with httpx.AsyncClient(
-                timeout=self._timeout, headers=_CODAL_HEADERS, follow_redirects=True
-            ) as client:
-                resp = await client.get(url, params=params)
-                latency_ms = int((time.perf_counter() - t0) * 1000)
-                if resp.status_code != 200:
-                    status = "RATE_LIMITED" if resp.status_code in (403, 429) else "DELAYED"
-                    record_provider_health("codal", status, latency_ms, error=f"HTTP {resp.status_code}")
-                    return []
-                payload = resp.json()
-                letters = payload.get("Letters") if isinstance(payload, dict) else []
-                record_provider_health("codal", "CONNECTED", latency_ms, increment_quota=1)
+            if self._client is not None:
+                resp = await self._client.get(url, params=params, headers=_CODAL_HEADERS, timeout=self._timeout)
+            else:
+                async with httpx.AsyncClient(
+                    timeout=self._timeout, headers=_CODAL_HEADERS, follow_redirects=True
+                ) as client:
+                    resp = await client.get(url, params=params)
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            if resp.status_code != 200:
+                status = "RATE_LIMITED" if resp.status_code in (403, 429) else "DELAYED"
+                record_provider_health("codal", status, latency_ms, error=f"HTTP {resp.status_code}")
+                return []
+            payload = resp.json()
+            letters = payload.get("Letters") if isinstance(payload, dict) else []
+            record_provider_health("codal", "CONNECTED", latency_ms, increment_quota=1)
 
-                results: List[CodalDisclosure] = []
-                for letter in (letters or [])[:12]:
-                    title = str(letter.get("Title") or "").strip()
-                    if not title:
-                        continue
-                    rel_url = str(letter.get("Url") or "").strip()
-                    full_url = (
-                        rel_url if rel_url.startswith("http") else f"https://codal.ir/{rel_url.lstrip('/')}"
-                    ) if rel_url else "https://codal.ir"
-                    cat, sent = classify_codal_letter(title)
-                    results.append(
-                        CodalDisclosure(
-                            title=title,
-                            publish_date_fa=str(letter.get("PublishDateTime") or ""),
-                            url=full_url,
-                            category=cat,
-                            sentiment=sent,
-                        )
+            results: List[CodalDisclosure] = []
+            for letter in (letters or [])[:12]:
+                title = str(letter.get("Title") or "").strip()
+                if not title:
+                    continue
+                rel_url = str(letter.get("Url") or "").strip()
+                full_url = (
+                    rel_url if rel_url.startswith("http") else f"https://codal.ir/{rel_url.lstrip('/')}"
+                ) if rel_url else "https://codal.ir"
+                cat, sent = classify_codal_letter(title)
+                results.append(
+                    CodalDisclosure(
+                        title=title,
+                        publish_date_fa=str(letter.get("PublishDateTime") or ""),
+                        url=full_url,
+                        category=cat,
+                        sentiment=sent,
                     )
-                return results
+                )
+            return results
         except Exception as exc:
             latency_ms = int((time.perf_counter() - t0) * 1000)
             logger.warning("Codal query failed for %s: %s", ticker, exc)
