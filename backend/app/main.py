@@ -105,6 +105,14 @@ async def _update_market_history_locked(app: FastAPI) -> tuple[int, int]:
         if upserted:
             symbols_done += 1
             bars_upserted += upserted
+    # Keep the TEDPIX index history fresh so the two-condition regime can compute EMA50
+    # from market_history (never from repeated live calls).
+    try:
+        index_bars = await tsetmc.fetch_daily_history(INDEX_INS_CODE, days=300, force=True)
+        if index_bars:
+            upsert_market_history_rows(INDEX_INS_CODE, [_bar_to_row(b) for b in index_bars])
+    except Exception as exc:
+        logger.warning("Index history update failed: %s", type(exc).__name__)
     return symbols_done, bars_upserted
 
 

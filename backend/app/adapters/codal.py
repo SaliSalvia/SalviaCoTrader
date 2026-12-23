@@ -40,6 +40,19 @@ class CodalDisclosure:
     sentiment: str  # POSITIVE | NEGATIVE | NEUTRAL
 
 
+@dataclass
+class CodalFetchResult:
+    """Result of one Codal lookup.
+
+    `verified` is True only when the Codal API returned HTTP 200 and a valid response.
+    A failure returns verified=False with an empty list so callers can apply the
+    deterministic `codal_unverified` veto instead of treating "not read" as "no news".
+    """
+
+    disclosures: List[CodalDisclosure]
+    verified: bool
+
+
 def classify_codal_letter(title: str) -> tuple[str, str]:
     """Deterministically categorize a Codal report title and estimate sentiment."""
     t = normalize_persian(title)
@@ -72,15 +85,18 @@ class CodalAdapter:
         self._rate_lock = asyncio.Lock()
         self._last_request_ts: float = 0.0
 
-    async def fetch_recent_disclosures(self, ticker: str, limit: int = 6) -> List[CodalDisclosure]:
+    async def fetch_recent_disclosures_checked(self, ticker: str, limit: int = 6) -> CodalFetchResult:
+        """Fetch disclosures with an explicit verified flag (failures are not cached)."""
         key = f"codal:{normalize_persian(ticker)}"
-        if key in self._cache:
-            return self._cache[key][:limit]
+        cached = self._cache.get(key)
+        if cached is not None:
+            return CodalFetchResult(disclosures=cached.disclosures[:limit], verified=cached.verified)
 
         async with self._rate_lock:
             # Double-check cache after acquiring lock
-            if key in self._cache:
-                return self._cache[key][:limit]
+            cached = self._cache.get(key)
+            if cached is not None:
+                return CodalFetchResult(disclosures=cached.disclosures[:limit], verified=cached.verified)
 
             # Enforce mandatory >= 2.5s delay between Codal requests
             elapsed = time.monotonic() - self._last_request_ts
@@ -88,12 +104,18 @@ class CodalAdapter:
                 await asyncio.sleep(self._min_interval - elapsed)
             self._last_request_ts = time.monotonic()
 
-            disclosures = await self._query_codal_api(ticker)
-            # Cache empty lists too so quiet symbols don't repeatedly hammer Codal
-            self._cache[key] = disclosures
-            return disclosures[:limit]
+            result = await self._query_codal_api(ticker)
+            # Cache successful reads (including empty lists) so quiet symbols don't hammer Codal.
+            # Failures are not cached so the next scan can retry.
+            if result.verified:
+                self._cache[key] = result
+            return CodalFetchResult(disclosures=result.disclosures[:limit], verified=result.verified)
 
-    async def _query_codal_api(self, ticker: str) -> List[CodalDisclosure]:
+    async def fetch_recent_disclosures(self, ticker: str, limit: int = 6) -> List[CodalDisclosure]:
+        result = await self.fetch_recent_disclosures_checked(ticker, limit=limit)
+        return result.disclosures
+
+    async def _query_codal_api(self, ticker: str) -> CodalFetchResult:
         t0 = time.perf_counter()
         url = "https://search.codal.ir/api/search/v2/q"
         params = {
@@ -128,9 +150,12 @@ class CodalAdapter:
             if resp.status_code != 200:
                 status = "RATE_LIMITED" if resp.status_code in (403, 429) else "DELAYED"
                 record_provider_health("codal", status, latency_ms, error=f"HTTP {resp.status_code}")
-                return []
+                return CodalFetchResult(disclosures=[], verified=False)
             payload = resp.json()
-            letters = payload.get("Letters") if isinstance(payload, dict) else []
+            if not isinstance(payload, dict):
+                record_provider_health("codal", "FAILED", latency_ms, error="Unexpected Codal payload")
+                return CodalFetchResult(disclosures=[], verified=False)
+            letters = payload.get("Letters") or []
             record_provider_health("codal", "CONNECTED", latency_ms, increment_quota=1)
 
             results: List[CodalDisclosure] = []
@@ -152,9 +177,9 @@ class CodalAdapter:
                         sentiment=sent,
                     )
                 )
-            return results
+            return CodalFetchResult(disclosures=results, verified=True)
         except Exception as exc:
             latency_ms = int((time.perf_counter() - t0) * 1000)
             logger.warning("Codal query failed for %s: %s", ticker, exc)
             record_provider_health("codal", "FAILED", latency_ms, error=str(exc)[:180])
-            return []
+            return CodalFetchResult(disclosures=[], verified=False)

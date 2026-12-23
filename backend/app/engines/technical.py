@@ -5,8 +5,8 @@ on Runflare 1.2 GHz CPU containers.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import List, Optional, Sequence
+from dataclasses import dataclass, field
+from typing import List, Optional, Sequence, Tuple
 
 from ..adapters.tsetmc import CandleBar
 from ..utils import format_rial_fa, safe_div
@@ -27,7 +27,6 @@ class TechnicalReport:
     above_ichimoku_base: bool
     atr_14: float
     atr_stop_loss_rial: int
-    intraday_stop_loss_rial: int
     support_rial: int
     resistance_rial: int
     volume_ratio_20d: float
@@ -37,6 +36,14 @@ class TechnicalReport:
     is_squeeze_breakout: bool
     summary_fa: str
     data_quality_pct: int
+    # Phase 2 real-factor fields (all computed from the same closing series)
+    close_price: float = 0.0
+    high_20d: float = 0.0
+    breakout_20d: bool = False
+    is_squeeze: bool = False
+    return_20d_pct: float = 0.0
+    swing_highs: List[Tuple[int, float]] = field(default_factory=list)
+    swing_lows: List[Tuple[int, float]] = field(default_factory=list)
 
 
 def ema_series(values: Sequence[float], period: int) -> List[float]:
@@ -119,6 +126,63 @@ def detect_rsi_divergence(closes: Sequence[float], rsis: Sequence[float], lookba
     return bullish, bearish
 
 
+def find_swing_pivots(
+    bars: Sequence[CandleBar],
+    left: int = 2,
+    right: int = 2,
+) -> tuple[List[Tuple[int, float]], List[Tuple[int, float]]]:
+    """Find swing pivots with a strict fractal definition (default 2-2).
+
+    A bar at index `i` is a **swing high** when its high is strictly greater than the
+    highs of the `left` bars before it and greater than or equal to the highs of the
+    `right` bars after it (left-strict/right-lenient so a flat double top is reported
+    once, at its first bar). A **swing low** is the mirror image: strictly lower than
+    the `left` prior lows and lower than or equal to the `right` following lows.
+
+    Returns ``(swing_highs, swing_lows)`` as chronological ``(index, price)`` lists.
+    Bars near either edge with fewer than `left`/`right` neighbours produce no pivot.
+
+    Numeric example (left=2, right=2) on highs [10, 11, 15, 12, 10, 13, 17, 14, 11]:
+      index 2 (15) is a swing high: 15 > 11, 10 and 15 >= 12, 10.
+      index 6 (17) is a swing high: 17 > 13, 10 and 17 >= 14, 11.
+    Double bottom lows [10, 9, 8, 9, 10, 9, 8, 9, 10] at indexes 2 and 6 both qualify
+    because each 8 is strictly lower than its two left neighbours and <= two right ones.
+    """
+    highs: List[Tuple[int, float]] = []
+    lows: List[Tuple[int, float]] = []
+    n = len(bars)
+    if n < left + right + 1 or left < 1 or right < 1:
+        return highs, lows
+    for i in range(left, n - right):
+        hi = float(bars[i].high)
+        lo = float(bars[i].low)
+        left_highs = [float(bars[j].high) for j in range(i - left, i)]
+        right_highs = [float(bars[j].high) for j in range(i + 1, i + right + 1)]
+        left_lows = [float(bars[j].low) for j in range(i - left, i)]
+        right_lows = [float(bars[j].low) for j in range(i + 1, i + right + 1)]
+        if hi > 0 and all(hi > h for h in left_highs) and all(hi >= h for h in right_highs):
+            highs.append((i, hi))
+        if lo > 0 and all(lo < l for l in left_lows) and all(lo <= l for l in right_lows):
+            lows.append((i, lo))
+    return highs, lows
+
+
+def nearest_swing_high_above(swing_highs: Sequence[Tuple[int, float]], price: float) -> Optional[int]:
+    """Nearest real swing-high pivot strictly above `price` (None when none exists)."""
+    above = [float(p) for _, p in swing_highs if float(p) > float(price)]
+    if not above:
+        return None
+    return int(round(min(above)))
+
+
+def nearest_swing_low_below(swing_lows: Sequence[Tuple[int, float]], price: float) -> Optional[int]:
+    """Nearest real swing-low pivot strictly below `price` (None when none exists)."""
+    below = [float(p) for _, p in swing_lows if float(p) < float(price)]
+    if not below:
+        return None
+    return int(round(max(below)))
+
+
 def find_support_resistance(bars: Sequence[CandleBar], current_price: float) -> tuple[int, int]:
     """Find nearest meaningful swing support below and resistance above current price."""
     window = bars[-60:] if len(bars) >= 60 else bars
@@ -167,7 +231,6 @@ def analyze_technicals(
             above_ichimoku_base=False,
             atr_14=price * 0.03,
             atr_stop_loss_rial=int(round(price * 0.94)),
-            intraday_stop_loss_rial=int(round(price * 0.965)),
             support_rial=int(round(price * 0.94)),
             resistance_rial=int(round(price * 1.08)),
             volume_ratio_20d=round(snapshot_volume_ratio, 2) if snapshot_volume_ratio is not None else 0.0,
@@ -177,6 +240,13 @@ def analyze_technicals(
             is_squeeze_breakout=False,
             summary_fa="سابقه کندل کافی برای تحلیل تکنیکال عمیق در دسترس نیست؛ صرفاً از داده‌های تابلوی روز استفاده شد.",
             data_quality_pct=45,
+            close_price=price,
+            high_20d=0.0,
+            breakout_20d=False,
+            is_squeeze=False,
+            return_20d_pct=0.0,
+            swing_highs=[],
+            swing_lows=[],
         )
 
     closes = [b.close for b in bars]
@@ -212,7 +282,6 @@ def analyze_technicals(
     raw_atr_stop = max(price - (1.8 * atr), price * 0.88)
     # Never place stop loss far above strong nearby support if close
     atr_stop_loss = int(round(min(raw_atr_stop, price * 0.975)))
-    intraday_stop_loss = int(round(max(price - (1.2 * atr), price * 0.955)))
 
     # Volume Ratio vs the previous 20 trading days (never a fabricated 1.0)
     prev_vols = [b.volume for b in bars[-21:-1] if b.volume > 0]
@@ -224,13 +293,23 @@ def analyze_technicals(
     snap_ratio = float(snapshot_volume_ratio) if snapshot_volume_ratio is not None else 0.0
     vol_ratio = max(snap_ratio, bars_vol_ratio)
 
-    # Squeeze Breakout (recent range tightening + breakout candle)
+    # Squeeze & 20-day breakout (separate from volume: volume is its own factor)
     recent_20 = bars[-20:] if len(bars) >= 20 else bars
     prev_15 = recent_20[:-1] if len(recent_20) > 5 else recent_20
     prev_high = max(b.high for b in prev_15)
+    prior_20 = bars[-21:-1] if len(bars) >= 21 else bars[:-1]
+    high_20d = max((float(b.high) for b in prior_20), default=price)
+    breakout_20d = bool(prior_20) and price > high_20d
     tightness = safe_div(max(b.high for b in prev_15) - min(b.low for b in prev_15), price, 1.0)
+    is_squeeze = tightness <= 0.14
     is_breakout = price > prev_high and vol_ratio >= 1.4
-    is_squeeze_breakout = tightness <= 0.14 and is_breakout
+    is_squeeze_breakout = is_squeeze and breakout_20d
+
+    # 20-day return and swing pivots (fractal 2-2) for real target/stop levels
+    return_20d_pct = (
+        round(((price / closes[-21]) - 1.0) * 100.0, 2) if len(closes) >= 21 and closes[-21] > 0 else 0.0
+    )
+    swing_highs, swing_lows = find_swing_pivots(bars, left=2, right=2)
 
     # Trend Definitions
     is_uptrend_short = price >= e20 and e9 >= e20 * 0.995
@@ -309,7 +388,6 @@ def analyze_technicals(
         above_ichimoku_base=above_ichi,
         atr_14=round(atr, 1),
         atr_stop_loss_rial=max(1, atr_stop_loss),
-        intraday_stop_loss_rial=max(1, intraday_stop_loss),
         support_rial=support_rial,
         resistance_rial=resistance_rial,
         volume_ratio_20d=vol_ratio,
@@ -319,6 +397,13 @@ def analyze_technicals(
         is_squeeze_breakout=is_squeeze_breakout,
         summary_fa="؛ ".join(parts) + ".",
         data_quality_pct=data_quality,
+        close_price=round(price, 4),
+        high_20d=round(high_20d, 4),
+        breakout_20d=breakout_20d,
+        is_squeeze=is_squeeze,
+        return_20d_pct=return_20d_pct,
+        swing_highs=swing_highs,
+        swing_lows=swing_lows,
     )
 
 
