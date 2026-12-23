@@ -20,7 +20,7 @@ import httpx
 from cachetools import TTLCache
 
 from ..config import get_settings
-from ..db import get_recent_volume_rows, record_provider_health, upsert_instruments
+from ..db import get_recent_volume_rows, record_provider_health, upsert_flow_history, upsert_instruments
 from ..utils import average_prior_volume, normalize_persian, safe_div
 
 logger = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ class CandleBar:
     close: float
     volume: float
     # Last traded price (pDrCotVal). Daily technical analysis uses `close` (pClosing);
-    # intraday alerts use the live last trade from MarketSnapshot.last_price_rial.
+    # real-time alerts use the live last trade from MarketSnapshot.last_price_rial.
     last_price: float = 0.0
 
 
@@ -367,6 +367,17 @@ class TsetmcAdapter:
             elif buy_cap > 0:
                 snapshot.buyer_power_ratio = None  # no real sell side to compare against
             snapshot.real_money_flow_billion_toman = round(((b_vol - s_vol) * price) / 1e10, 2)
+            # Persist today's real net flow so the 3-5 day flow trend factor can use history.
+            if snapshot.data_date is not None:
+                try:
+                    upsert_flow_history(
+                        snapshot.ins_code,
+                        int(snapshot.data_date),
+                        snapshot.real_money_flow_billion_toman,
+                        snapshot.buyer_power_ratio,
+                    )
+                except Exception as exc:  # DB enrichment must never break the live watch
+                    logger.warning("Flow history insert failed: %s", exc)
         return snapshot
 
     async def fetch_daily_history(

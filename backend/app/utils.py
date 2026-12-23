@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from statistics import median as _statistics_median
 from typing import Iterable, Optional, Sequence, Set
 from zoneinfo import ZoneInfo
@@ -89,6 +89,83 @@ def jalali_date_int_for(dt: datetime, tz_name: str = "Asia/Tehran") -> int:
     local = dt.astimezone(tehran_tz(tz_name)) if dt.tzinfo else dt.replace(tzinfo=tehran_tz(tz_name))
     jy, jm, jd = gregorian_to_jalali(local.year, local.month, local.day)
     return jy * 10000 + jm * 100 + jd
+
+
+def jalali_to_gregorian(jy: int, jm: int, jd: int) -> tuple[int, int, int]:
+    """Convert a Jalali (Solar Hijri) date to the Gregorian calendar."""
+    jy += 1595
+    days = -355668 + (365 * jy) + ((jy // 33) * 8) + (((jy % 33) + 3) // 4) + jd
+    if jm < 7:
+        days += (jm - 1) * 31
+    else:
+        days += ((jm - 7) * 30) + 186
+    gy = 400 * (days // 146097)
+    days %= 146097
+    if days > 36524:
+        days -= 1
+        gy += 100 * (days // 36524)
+        days %= 36524
+        if days >= 365:
+            days += 1
+    gy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        gy += (days - 1) // 365
+        days = (days - 1) % 365
+    gd = days + 1
+    leap = (gy % 4 == 0 and gy % 100 != 0) or (gy % 400 == 0)
+    month_lengths = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    gm = 0
+    while gm < 12 and gd > month_lengths[gm]:
+        gd -= month_lengths[gm]
+        gm += 1
+    return gy, gm + 1, gd
+
+
+def jalali_int_to_date(value: int) -> date:
+    """Convert YYYYMMDD Jalali int to a Gregorian date."""
+    jy, jm, jd = int(value) // 10000, (int(value) % 10000) // 100, int(value) % 100
+    gy, gm, gd = jalali_to_gregorian(jy, jm, jd)
+    return date(gy, gm, gd)
+
+
+def date_to_jalali_int(value: date) -> int:
+    jy, jm, jd = gregorian_to_jalali(value.year, value.month, value.day)
+    return jy * 10000 + jm * 100 + jd
+
+
+def jalali_int_plus_days(value: int, days: int) -> int:
+    return date_to_jalali_int(jalali_int_to_date(value) + timedelta(days=days))
+
+
+def previous_working_day_jalali(today_int: int, weekdays: Iterable[str]) -> int:
+    """Return the most recent configured working day strictly before `today_int`."""
+    allowed = parse_market_weekdays(weekdays)
+    day = jalali_int_to_date(today_int)
+    for _ in range(14):
+        day -= timedelta(days=1)
+        if not allowed or day.weekday() in allowed:
+            return date_to_jalali_int(day)
+    return jalali_int_plus_days(today_int, -1)
+
+
+def parse_date_to_jalali_int(value: Optional[str]) -> Optional[int]:
+    """Parse a Codal/ISO date string ('1405/09/25', '2026-12-16T...') to a Jalali int."""
+    if not value:
+        return None
+    text = normalize_persian(str(value)).strip()
+    iso_match = re.match(r"^(\d{4})-(\d{1,2})-(\d{1,2})", text)
+    if iso_match:
+        gy, gm, gd = int(iso_match.group(1)), int(iso_match.group(2)), int(iso_match.group(3))
+        jy, jm, jd = gregorian_to_jalali(gy, gm, gd)
+        return jy * 10000 + jm * 100 + jd
+    compact = re.match(r"^(\d{4})/(\d{1,2})/(\d{1,2})", text)
+    if compact:
+        return int(compact.group(1)) * 10000 + int(compact.group(2)) * 100 + int(compact.group(3))
+    digits_only = re.match(r"^(\d{8})(?:\D|$)", text)
+    if digits_only:
+        return int(digits_only.group(1))
+    return None
 
 
 _FA_WEEKDAY_TO_PYTHON = {

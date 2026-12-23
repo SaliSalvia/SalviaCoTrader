@@ -125,6 +125,15 @@ CREATE TABLE IF NOT EXISTS backfill_progress (
     bars_upserted INTEGER NOT NULL DEFAULT 0,
     completed_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS flow_history (
+    ins_code TEXT NOT NULL,
+    d_even INTEGER NOT NULL,
+    net_flow_billion_toman REAL,
+    buyer_power_ratio REAL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (ins_code, d_even)
+);
 """
 
 
@@ -779,6 +788,56 @@ def list_all_instrument_codes() -> List[str]:
     with db_conn() as conn:
         rows = conn.execute("SELECT ins_code FROM instruments_cache ORDER BY ins_code ASC").fetchall()
         return [str(r["ins_code"]) for r in rows]
+
+
+# ---------------- Real Money Flow History (Phase 2 flow trend) ----------------
+
+def upsert_flow_history(
+    ins_code: str,
+    d_even: int,
+    net_flow_billion_toman: Optional[float],
+    buyer_power_ratio: Optional[float] = None,
+) -> None:
+    """Store one real (حقیقی) net-flow observation per symbol/trading day."""
+    if not ins_code or int(d_even) <= 0 or net_flow_billion_toman is None:
+        return
+    with db_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO flow_history (ins_code, d_even, net_flow_billion_toman, buyer_power_ratio, recorded_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(ins_code, d_even) DO UPDATE SET
+                net_flow_billion_toman = excluded.net_flow_billion_toman,
+                buyer_power_ratio = excluded.buyer_power_ratio,
+                recorded_at = excluded.recorded_at
+            """,
+            (str(ins_code), int(d_even), float(net_flow_billion_toman), buyer_power_ratio, utc_now_iso()),
+        )
+
+
+def list_flow_history(
+    ins_code: str,
+    limit: int = 6,
+    before_d_even: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Chronological (oldest -> newest) stored daily real-money flow rows."""
+    with db_conn() as conn:
+        if before_d_even is not None:
+            rows = conn.execute(
+                "SELECT * FROM flow_history WHERE ins_code = ? AND d_even < ? ORDER BY d_even DESC LIMIT ?",
+                (str(ins_code), int(before_d_even), int(limit)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM flow_history WHERE ins_code = ? ORDER BY d_even DESC LIMIT ?",
+                (str(ins_code), int(limit)),
+            ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+
+def get_recent_trading_dates_from_history(limit: int = 7) -> List[int]:
+    """Alias kept explicit for callers that build Codal freshness cutoffs."""
+    return get_recent_trading_dates(limit=limit)
 
 
 def delete_all_analysis_cache() -> int:

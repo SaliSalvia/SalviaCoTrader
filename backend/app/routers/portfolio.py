@@ -12,16 +12,20 @@ from fastapi import APIRouter, HTTPException, Request, status
 from ..adapters.tsetmc import CandleBar, MarketSnapshot
 from ..config import get_settings
 from ..db import (
+    get_recent_trading_dates,
     insert_portfolio_lot,
     list_active_lots,
+    list_flow_history,
     list_market_history,
     soft_delete_lot,
     update_lot_stop_loss_ratchet,
 )
 from ..engines.decision import evaluate_dual_role_analysis
 from ..engines.fundamental import evaluate_fundamentals
+from ..engines.hot_picks import INDEX_INS_CODE, detect_market_regime
 from ..engines.rumor_verifier import verify_and_cluster_news
-from ..engines.technical import analyze_technicals, compute_stop_loss_from_bars_before
+from ..engines.signal_engine import evaluate_signal, index_return_20d_pct
+from ..engines.technical import compute_stop_loss_from_bars_before
 from ..schemas import (
     AddPortfolioLotRequest,
     CodalEvidence,
@@ -128,6 +132,11 @@ async def get_portfolio(request: Request) -> PortfolioSummaryResponse:
     snapshots = await tsetmc.fetch_market_watch()
     snap_by_code = {s.ins_code: s for s in snapshots}
     macro = await commodities.get_macro_snapshot()
+    index_bars = list_market_history(INDEX_INS_CODE, limit=400)
+    regime = detect_market_regime(snapshots, index_bars)
+    index_return = index_return_20d_pct(index_bars)
+    recent_dates = get_recent_trading_dates(limit=7)
+    today_jalali = jalali_date_int_for(tehran_now(settings.tehran_tz), settings.tehran_tz)
 
     holdings: List[PortfolioHoldingDto] = []
     total_value = 0
@@ -181,24 +190,52 @@ async def get_portfolio(request: Request) -> PortfolioSummaryResponse:
             )
             continue
 
-        bars, disclosures, raw_news = await asyncio.gather(
-            tsetmc.fetch_daily_history(ins_code, days=120),
-            codal.fetch_recent_disclosures(snap.ticker, limit=5),
+        bars, codal_result, raw_news = await asyncio.gather(
+            tsetmc.fetch_daily_history(ins_code, days=160),
+            codal.fetch_recent_disclosures_checked(snap.ticker, limit=5),
             news_adapter.fetch_symbol_news(snap.ticker, snap.company_name),
         )
-        tech = analyze_technicals(bars, price, snap.volume_ratio)
+        if not bars:
+            bars = [
+                CandleBar(
+                    date_int=int(r["d_even"]),
+                    open=float(r["open"] or 0.0),
+                    high=float(r["high"] or 0.0),
+                    low=float(r["low"] or 0.0),
+                    close=float(r["close"] or 0.0),
+                    volume=float(r["volume"] or 0.0),
+                )
+                for r in list_market_history(ins_code, limit=160)
+            ]
         sector_pe = _compute_sector_avg_pe(snapshots, snap.sector_name)
-        fund = evaluate_fundamentals(snap.market_type, snap.pe, sector_pe, disclosures)
-        verified_news = verify_and_cluster_news(raw_news, disclosures)
+        fund = evaluate_fundamentals(snap.market_type, snap.pe, sector_pe, codal_result.disclosures)
+        verified_news = verify_and_cluster_news(raw_news, codal_result.disclosures)
         macro_score = macro.sector_score(snap.sector_name)
+        signal_eval = evaluate_signal(
+            snap,
+            bars,
+            horizon="SHORT",
+            codal=codal_result,
+            news=verified_news,
+            fund=fund,
+            macro_score=macro_score,
+            regime_defensive=(regime.state == "BEARISH_DEFENSIVE"),
+            index_return_20d_pct=index_return,
+            flow_history=list_flow_history(ins_code, limit=6),
+            recent_trading_dates=recent_dates,
+            today_jalali=today_jalali,
+            market_weekdays=settings.market_weekdays,
+            settings=settings,
+        )
 
         analysis = evaluate_dual_role_analysis(
             snapshot=snap,
-            tech=tech,
+            tech=signal_eval.technical,
             fund=fund,
             news=verified_news,
             macro_score=macro_score,
             owned_lots=symbol_lots,
+            signal_eval=signal_eval,
         )
 
         cur_val = qty * price

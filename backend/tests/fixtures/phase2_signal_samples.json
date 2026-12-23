@@ -1,0 +1,94 @@
+{
+  "_note": "نمونهٔ خروجی واقعی موتور کد (evaluate_signal) روی دادهٔ ساختگی آزمایشی (backend/tests/phase2_fixtures.py). دادهٔ بازار واقعی نیست؛ برچسب آزمایشی دارد. تاریخ‌ها نسبت به روز اجرا ساخته شده‌اند.",
+  "_generated_for": "Phase 2 acceptance sample",
+  "engine_version": "2.2.0",
+  "samples": {
+    "buy_candidate": {
+      "symbol": "فولاد",
+      "ins_code": "46348559193224090",
+      "action": "BUY_CANDIDATE",
+      "horizon": "SHORT",
+      "data_date": 14051002,
+      "entry_zone_rial": [
+        990,
+        1006
+      ],
+      "stop_loss_rial": 964,
+      "target_rial": 1130,
+      "rr_after_fees": 2.42,
+      "position_pct": 25.0,
+      "reasons": [
+        "روند صعودی: قیمت بالای EMA20 و EMA20 بالای EMA50",
+        "بازده ۲۰ روزه 6.4٪ و RSI وایلدر 56.0",
+        "قدرت نسبی +5.4 واحد درصد نسبت به شاخص کل در ۲۰ روز"
+      ],
+      "blockers": [],
+      "status": "EXPERIMENTAL",
+      "sample_size": null,
+      "hit_rate": null,
+      "expectancy": null,
+      "engine_version": "2.2.0",
+      "data_source": "tsetmc"
+    },
+    "wait_with_blockers": {
+      "symbol": "فولاد",
+      "ins_code": "46348559193224090",
+      "action": "WAIT",
+      "horizon": "SHORT",
+      "data_date": 14051002,
+      "entry_zone_rial": [
+        990,
+        1006
+      ],
+      "stop_loss_rial": 966,
+      "target_rial": 1080,
+      "rr_after_fees": 1.45,
+      "position_pct": 0.0,
+      "reasons": [
+        "روند صعودی: قیمت بالای EMA20 و EMA20 بالای EMA50",
+        "بازده ۲۰ روزه 6.4٪ و RSI وایلدر 58.7",
+        "قدرت نسبی +5.4 واحد درصد نسبت به شاخص کل در ۲۰ روز"
+      ],
+      "blockers": [
+        {
+          "code": "rr_below_min",
+          "message_fa": "نسبت ریسک به ریوارد پس از کارمزد کمتر از ۱٫۵ است."
+        }
+      ],
+      "status": "EXPERIMENTAL",
+      "sample_size": null,
+      "hit_rate": null,
+      "expectancy": null,
+      "engine_version": "2.2.0",
+      "data_source": "tsetmc"
+    },
+    "no_data": {
+      "symbol": "فولاد",
+      "ins_code": "46348559193224090",
+      "action": "NO_DATA",
+      "horizon": "SHORT",
+      "data_date": 14050925,
+      "entry_zone_rial": [
+        0,
+        0
+      ],
+      "stop_loss_rial": null,
+      "target_rial": null,
+      "rr_after_fees": null,
+      "position_pct": 0.0,
+      "reasons": [],
+      "blockers": [
+        {
+          "code": "stale_data",
+          "message_fa": "آخرین روز معاملاتی از امروز یا آخرین روز کاری عقب‌تر است (داده کهنه)."
+        }
+      ],
+      "status": "EXPERIMENTAL",
+      "sample_size": null,
+      "hit_rate": null,
+      "expectancy": null,
+      "engine_version": "2.2.0",
+      "data_source": "tsetmc"
+    }
+  }
+}

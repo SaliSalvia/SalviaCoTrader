@@ -44,6 +44,7 @@ async def _run(args: argparse.Namespace) -> int:
     from app import db
     from app.adapters.tsetmc import TsetmcAdapter
     from app.config import get_settings
+    from app.engines.hot_picks import INDEX_INS_CODE
 
     get_settings.cache_clear()
     db.init_db()
@@ -100,6 +101,24 @@ async def _run(args: argparse.Namespace) -> int:
                 print(f"[{idx}/{len(pending)}] symbols processed, {written} candles written, {failed} failed", flush=True)
 
         print(f"Backfill finished: {written} candles written, {failed} symbols failed (will retry on resume).")
+        # Always refresh the TEDPIX index history for the two-condition regime EMA50.
+        index_bars = await adapter.fetch_daily_history(INDEX_INS_CODE, days=days, force=True)
+        if index_bars:
+            index_rows = [
+                {
+                    "date_int": b.date_int,
+                    "open": b.open,
+                    "high": b.high,
+                    "low": b.low,
+                    "close": b.close,
+                    "volume": b.volume,
+                }
+                for b in index_bars
+            ]
+            index_written = db.upsert_market_history_rows(INDEX_INS_CODE, index_rows)
+            print(f"Index history refreshed: {index_written} candles.", flush=True)
+        else:
+            print("Index history refresh failed (no data); regime will fall back to breadth only.", flush=True)
         return 0 if failed < len(pending) else 1
 
 

@@ -396,7 +396,7 @@ fun HotPicksScreen(
                 }
             }
 
-            // 3 Big Horizon Tabs
+            // Phase 2: only two real horizons (SHORT 3-10 days, MEDIUM 15-45 days)
             item(key = "horizon_tabs") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -419,7 +419,6 @@ fun HotPicksScreen(
                         ) {
                             Text(
                                 text = when (horizon) {
-                                    HotPickHorizon.INTRADAY_HOURS -> "⚡ چند ساعته"
                                     HotPickHorizon.SHORT_TERM_DAYS -> "📅 کوتاه‌مدت"
                                     HotPickHorizon.MEDIUM_TERM_45D -> "📈 میان‌مدت"
                                 },
@@ -439,7 +438,6 @@ fun HotPicksScreen(
             }
 
             val cards = when (state.selectedHorizon) {
-                HotPickHorizon.INTRADAY_HOURS -> result.intradayHours
                 HotPickHorizon.SHORT_TERM_DAYS -> result.shortTermDays
                 HotPickHorizon.MEDIUM_TERM_45D -> result.mediumTerm45d
             }
@@ -448,14 +446,22 @@ fun HotPicksScreen(
                 item(key = "empty_horizon_cards") {
                     Glass3DCard(rimColor = GoldAccent.copy(alpha = 0.6f)) {
                         Text(
-                            text = "هیچ کاندیدایی در این افق از فیلترهای سرور عبور نکرد",
+                            text = if (result.marketRegime.isNegative) {
+                                "رژیم بازار تدافعی است؛ پیش‌فرض سیستم صبر است."
+                            } else {
+                                "هیچ کاندیدایی در این افق از فیلترهای سرور عبور نکرد"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "لیست به‌زور پر نمی‌شود؛ پیش‌فرض سیستم «صبر» است. این خروجی خالی یک نتیجه معتبر است.",
+                            text = if (result.marketRegime.isNegative) {
+                                result.marketRegime.summaryFa
+                            } else {
+                                "لیست به‌زور پر نمی‌شود؛ پیش‌فرض سیستم «صبر» است. این خروجی خالی یک نتیجه معتبر است."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextSecondary
                         )
@@ -621,6 +627,31 @@ private fun HotPickRankedCard(
             style = MaterialTheme.typography.bodyMedium,
             color = TextPrimary
         )
+
+        val signalReasons = pick.signal?.reasons.orEmpty()
+        if (signalReasons.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                signalReasons.forEach { reason ->
+                    Text(
+                        text = "• $reason",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            }
+        }
+
+        val rr = pick.signal?.rrAfterFees ?: pick.riskRewardRatio
+        if (rr > 0.0) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "نسبت ریوارد به ریسک پس از کارمزد: ${PersianNormalizer.toPersianDigits("%.2f".format(java.util.Locale.US, rr))}",
+                style = MaterialTheme.typography.labelMedium,
+                color = CyanBright,
+                fontWeight = FontWeight.Bold
+            )
+        }
 
         Spacer(modifier = Modifier.height(12.dp))
 

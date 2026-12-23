@@ -77,6 +77,13 @@ class Settings:
     safe_confluence_threshold: int = 75
     max_risk_per_trade_pct: float = 1.0
 
+    # Phase 2 deterministic signal filters (configurable via env)
+    min_value_rial: int = field(default_factory=lambda: _env_int("MIN_VALUE_RIAL", 5_000_000_000))
+    max_stop_dist_pct: float = field(default_factory=lambda: _env_float("MAX_STOP_DIST_PCT", 8.0))
+    min_history_candles: int = 120
+    min_rr_after_fees: float = 1.5
+    trailing_atr_multiple: float = 2.0
+
     # Tehran market calendar (all configurable; verify official exchange hours before deploy)
     tehran_tz: str = field(default_factory=lambda: os.getenv("TEHRAN_TZ", "Asia/Tehran"))
     market_open_time: str = field(default_factory=lambda: os.getenv("MARKET_OPEN_TIME", "09:00"))
