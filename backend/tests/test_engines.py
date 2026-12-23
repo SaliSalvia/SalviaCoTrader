@@ -174,15 +174,19 @@ class TestDecisionAndRumorEngines(unittest.TestCase):
     def test_confluence_formula_exact_weights(self) -> None:
         from app.engines.decision import calculate_confluence_score
 
-        score = calculate_confluence_score(80, 80, 80, 80, 80, 80)
+        # Phase 2 fixed weights: 0.30/0.25/0.20/0.15/0.10 (no news score)
+        score = calculate_confluence_score(80, 80, 80, 80, 80)
         self.assertEqual(score, 80)
+        self.assertEqual(calculate_confluence_score(80, 70, 60, 90, 50), 72)
 
     def test_averaging_down_lock_and_commission_guardrail(self) -> None:
         from app.adapters.tsetmc import MarketSnapshot
         from app.engines.decision import evaluate_dual_role_analysis
         from app.engines.fundamental import FundamentalReport
         from app.engines.rumor_verifier import VerifiedNewsReport
+        from app.engines.signal_engine import SignalEvaluation
         from app.engines.technical import TechnicalReport
+        from app.schemas import Blocker, SignalContract
 
         snap = MarketSnapshot(
             ins_code="46348559193224090",
@@ -208,7 +212,6 @@ class TestDecisionAndRumorEngines(unittest.TestCase):
             above_ichimoku_base=False,
             atr_14=120.0,
             atr_stop_loss_rial=3780,
-            intraday_stop_loss_rial=3880,
             support_rial=3800,
             resistance_rial=4080,  # Only 2% upside (< 2.8% minimum)
             volume_ratio_20d=0.9,
@@ -226,13 +229,39 @@ class TestDecisionAndRumorEngines(unittest.TestCase):
             summary_fa="گزارش منفی کدال.",
             codal_url="https://codal.ir",
         )
-        news = VerifiedNewsReport(score=50, items=[], has_unverified_only=False)
+        news = VerifiedNewsReport(items=[], has_unverified_only=False)
         lots = [{"id": 1, "quantity": 1000, "buy_price_rial": 4800}]
+        buyer_signal = SignalContract(
+            symbol="فولاد",
+            ins_code=snap.ins_code,
+            action="WAIT",
+            horizon="SHORT",
+            blockers=[Blocker(code="codal_negative", message_fa="اطلاعیه منفی کدال")],
+            reasons=[],
+        )
+        sig_eval = SignalEvaluation(
+            signal=buyer_signal,
+            confluence_score=40,
+            tech_score=35,
+            fund_score=42,
+            rr_score=30,
+            flow_score=30,
+            macro_score=50,
+            technical=tech,
+            factors={},
+            codal_verified=True,
+            codal_negative_fresh=True,
+            price=4000,
+        )
 
-        res = evaluate_dual_role_analysis(snap, tech, fund, news, macro_score=50, owned_lots=lots)
-        self.assertEqual(res.buyer_card.action_code, "AVOID")
+        res = evaluate_dual_role_analysis(snap, tech, fund, news, 50, lots, sig_eval)
+        # Phase 2: the blocked buy side is WAIT (never BUY_CANDIDATE); owned + downtrend +
+        # negative Codal triggers the holder hard guardrail and EXIT_ALERT.
+        self.assertEqual(res.buyer_card.action_code, "WAIT")
+        self.assertNotEqual(res.signal.action, "BUY_CANDIDATE")
         self.assertTrue(res.holder_card.averaging_down_locked)
-        self.assertEqual(res.holder_card.action_code, "EXIT_FAST")
+        self.assertEqual(res.holder_card.action_code, "EXIT_ALERT")
+        self.assertEqual(res.signal.action, "EXIT_ALERT")
 
     def test_rumor_dedup_and_codal_contradiction(self) -> None:
         from app.adapters.codal import CodalDisclosure
