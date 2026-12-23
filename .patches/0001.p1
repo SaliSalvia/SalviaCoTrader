@@ -1,0 +1,329 @@
+From 625f382740f35d2e0605d34039fa444554d768c4 Mon Sep 17 00:00:00 2001
+From: Z User <z@container>
+Date: Wed, 23 Dec 2026 14:41:13 +0000
+Subject: [PATCH 1/4] feat(phase3-backend): honest ledger with horizon,
+ engine_version and target/stop hits
+
+- idempotent migration adds horizon, engine_version, target_hit(+date),
+  stop_hit(+date), evaluated_at to recommendation_ledger
+- _job_evaluate_ledger records first target/stop crossing dates from
+  post-recommendation daily highs/lows; miss resolves to 0 only after the
+  full 60-trading-day window; evaluated_at stamped exactly once
+- /ledger/performance reports per-action_code statistics; top-level stats
+  are BUY_CANDIDATE-only (WAIT never counted in the buy win rate)
+- experimental label status endpoint field (owner-controlled via
+  LEDGER_EXPERIMENTAL_LABEL, default on)
+- Android: per-action breakdown card, target/stop hit badges, horizon label
+---
+ .../com/example/data/model/BourseModels.kt    |  19 +
+ .../example/data/remote/BourseApiClient.kt    |  31 ++
+ .../data/repository/BourseRepository.kt       |  23 +
+ .../ui/screens/LedgerAndHealthScreen.kt       |  85 ++++
+ backend/app/config.py                         |   8 +
+ backend/app/db.py                            |  58 ++-
+ backend/app/engines/hot_picks.py              |   2 +
+ backend/app/main.py                           | 100 ++++-
+ backend/app/routers/analysis.py               |   2 +
+ backend/app/routers/ledger.py                 |  94 +++-
+ backend/app/schemas.py                        |  40 ++
+ backend/tests/test_phase3.py                  | 412 ++++++++++++++++++
+ 12 files changed, 842 insertions(+), 32 deletions(-)
+ create mode 100644 backend/tests/test_phase3.py
+
+diff --git a/app/src/main/java/com/example/data/model/BourseModels.kt b/app/src/main/java/com/example/data/model/BourseModels.kt
+index 9d4fca5..a3b2866 100644
+--- a/app/src/main/java/com/example/data/model/BourseModels.kt
++++ b/app/src/main/java/com/example/data/model/BourseModels.kt
+@@ -358,15 +358,31 @@ data class LedgerRecord(
+     val sourceLabelFa: String,
+     val ticker: String,
+     val actionLabelFa: String,
++    val actionCode: String = "",
++    val horizonLabelFa: String? = null,
+     val confluenceScore: Int,
+     val dateJalali: String,
+     val eval5dPct: Double?,
+     val eval20dPct: Double?,
+     val eval60dPct: Double?,
+     val benchmark20dPct: Double? = null,
++    val targetHit: Boolean? = null,
++    val stopHit: Boolean? = null,
+     val evaluated: Boolean = true
+ )
+ 
++/** Per-action honest statistics: BUY_CANDIDATE never blended with WAIT/NO_DATA. */
++data class LedgerActionPerformance(
++    val actionLabelFa: String,
++    val actionCode: String,
++    val totalCount: Int,
++    val evaluatedCount: Int,
++    val winRatePct: Double,
++    val avg20dReturnPct: Double,
++    val targetHitCount: Int = 0,
++    val stopHitCount: Int = 0
++)
++
+ data class LedgerPerformanceSummary(
+     val winRatePct: Double,
+     val avg5dReturnPct: Double,
+@@ -380,6 +396,9 @@ data class LedgerPerformanceSummary(
+     val median5dReturnPct: Double? = null,
+     val median20dReturnPct: Double? = null,
+     val median60dReturnPct: Double? = null,
++    val perAction: List<LedgerActionPerformance> = emptyList(),
++    val experimentalLabelActive: Boolean = true,
++    val experimentalNoteFa: String? = null,
+     val dataNoteFa: String? = null
+ ) {
+     companion object {
+diff --git a/app/src/main/java/com/example/data/remote/BourseApiClient.kt b/app/src/main/java/com/example/data/remote/BourseApiClient.kt
+index 3fb9f81..d696c52 100644
+--- a/app/src/main/java/com/example/data/remote/BourseApiClient.kt
++++ b/app/src/main/java/com/example/data/remote/BourseApiClient.kt
+@@ -405,15 +405,44 @@ data class LedgerRecordDto(
+     @Json(name = "ticker") val ticker: String = "",
+     @Json(name = "role") val role: String = "",
+     @Json(name = "action_code") val actionCode: String = "",
++    @Json(name = "horizon") val horizon: String? = null,
++    @Json(name = "engine_version") val engineVersion: String? = null,
+     @Json(name = "confluence_score") val confluenceScore: Int = 0,
+     @Json(name = "price_at_rec_rial") val priceAtRecRial: Long = 0L,
+     @Json(name = "eval_5d_return_pct") val eval5dReturnPct: Double? = null,
+     @Json(name = "eval_20d_return_pct") val eval20dReturnPct: Double? = null,
+     @Json(name = "eval_60d_return_pct") val eval60dReturnPct: Double? = null,
+     @Json(name = "benchmark_20d_pct") val benchmark20dPct: Double? = null,
++    @Json(name = "target_hit") val targetHit: Int? = null,
++    @Json(name = "target_hit_date") val targetHitDate: Long? = null,
++    @Json(name = "stop_hit") val stopHit: Int? = null,
++    @Json(name = "stop_hit_date") val stopHitDate: Long? = null,
++    @Json(name = "evaluated_at") val evaluatedAt: String? = null,
+     @Json(name = "created_at") val createdAt: String = ""
+ )
+ 
++@JsonClass(generateAdapter = true)
++data class LedgerActionPerformanceDto(
++    @Json(name = "action_code") val actionCode: String = "",
++    @Json(name = "total_count") val totalCount: Int = 0,
++    @Json(name = "evaluated_count") val evaluatedCount: Int = 0,
++    @Json(name = "win_rate_pct") val winRatePct: Double = 0.0,
++    @Json(name = "avg_5d_return_pct") val avg5dReturnPct: Double = 0.0,
++    @Json(name = "avg_20d_return_pct") val avg20dReturnPct: Double = 0.0,
++    @Json(name = "avg_60d_return_pct") val avg60dReturnPct: Double = 0.0,
++    @Json(name = "median_20d_return_pct") val median20dReturnPct: Double? = null,
++    @Json(name = "target_hit_count") val targetHitCount: Int = 0,
++    @Json(name = "stop_hit_count") val stopHitCount: Int = 0
++)
++
++@JsonClass(generateAdapter = true)
++data class LedgerExperimentalStatusDto(
++    @Json(name = "label_active") val labelActive: Boolean = true,
++    @Json(name = "label_source") val labelSource: String = "",
++    @Json(name = "live_buy_candidates_evaluated") val liveBuyCandidatesEvaluated: Int = 0,
++    @Json(name = "note_fa") val noteFa: String = ""
++)
++
+ @JsonClass(generateAdapter = true)
+ data class LedgerPerformanceDto(
+     @Json(name = "total_recommendations") val totalRecommendations: Int = 0,
+@@ -427,6 +456,8 @@ data class LedgerPerformanceDto(
+     @Json(name = "median_60d_return_pct") val median60dReturnPct: Double = 0.0,
+     @Json(name = "tedpix_20d_benchmark_pct") val tedpix20dBenchmarkPct: Double = 0.0,
+     @Json(name = "alpha_vs_index_pct") val alphaVsIndexPct: Double = 0.0,
++    @Json(name = "per_action") val perAction: List<LedgerActionPerformanceDto> = emptyList(),
++    @Json(name = "experimental") val experimental: LedgerExperimentalStatusDto = LedgerExperimentalStatusDto(),
+     @Json(name = "records") val records: List<LedgerRecordDto> = emptyList()
+ )
+ 
+diff --git a/app/src/main/java/com/example/data/repository/BourseRepository.kt b/app/src/main/java/com/example/data/repository/BourseRepository.kt
+index 8d0b35a..a36dfbb 100644
+--- a/app/src/main/java/com/example/data/repository/BourseRepository.kt
++++ b/app/src/main/java/com/example/data/repository/BourseRepository.kt
+@@ -669,6 +669,12 @@ class BourseRepository(
+                 sourceLabelFa = sourceLabel,
+                 ticker = rec.ticker,
+                 actionLabelFa = labelForAction(rec.actionCode),
++                actionCode = rec.actionCode,
++                horizonLabelFa = when (rec.horizon?.uppercase()) {
++                    "SHORT" -> "افق کوتاه"
++                    "MEDIUM" -> "افق میان‌مدت"
++                    else -> null
++                },
+                 confluenceScore = rec.confluenceScore,
+                 dateJalali = JalaliCalendar.formatEpochToJalali(
+                     parseUtcIsoToEpochOrNull(rec.createdAt) ?: 0L
+@@ -677,9 +683,23 @@ class BourseRepository(
+                 eval20dPct = rec.eval20dReturnPct,
+                 eval60dPct = rec.eval60dReturnPct,
+                 benchmark20dPct = rec.benchmark20dPct,
++                targetHit = rec.targetHit?.let { it == 1 },
++                stopHit = rec.stopHit?.let { it == 1 },
+                 evaluated = evaluatedRec
+             )
+         }
++        val perAction = dto.perAction.map { pa ->
++            LedgerActionPerformance(
++                actionLabelFa = labelForAction(pa.actionCode),
++                actionCode = pa.actionCode,
++                totalCount = pa.totalCount,
++                evaluatedCount = pa.evaluatedCount,
++                winRatePct = pa.winRatePct,
++                avg20dReturnPct = pa.avg20dReturnPct,
++                targetHitCount = pa.targetHitCount,
++                stopHitCount = pa.stopHitCount
++            )
++        }
+         return LedgerPerformanceSummary(
+             winRatePct = dto.winRatePct,
+             avg5dReturnPct = dto.avg5dReturnPct,
+@@ -693,6 +713,9 @@ class BourseRepository(
+             median5dReturnPct = if (dto.evaluatedCount > 0) dto.median5dReturnPct else null,
+             median20dReturnPct = if (dto.evaluatedCount > 0) dto.median20dReturnPct else null,
+             median60dReturnPct = if (dto.evaluatedCount > 0) dto.median60dReturnPct else null,
++            perAction = perAction,
++            experimentalLabelActive = dto.experimental.labelActive,
++            experimentalNoteFa = dto.experimental.noteFa.ifBlank { null },
+             dataNoteFa = if (dto.totalRecommendations == 0) {
+                 "هنوز توصیه‌ای در کارنامه ثبت نشده است؛ آمار فقط از رکوردهای واقعی سرور ساخته می‌شود."
+             } else null
+diff --git a/app/src/main/java/com/example/ui/screens/LedgerAndHealthScreen.kt b/app/src/main/java/com/example/ui/screens/LedgerAndHealthScreen.kt
+index 731ca11..42a2dae 100644
+--- a/app/src/main/java/com/example/ui/screens/LedgerAndHealthScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/LedgerAndHealthScreen.kt
+@@ -171,6 +171,15 @@ fun LedgerAndHealthScreen(
+                             fontWeight = FontWeight.SemiBold
+                         )
+                     }
++                    if (ledger.experimentalLabelActive) {
++                        Spacer(modifier = Modifier.height(4.dp))
++                        Text(
++                            text = ledger.experimentalNoteFa
++                                ?: "برچسب «آزمایشی» تا تأیید معیارهای آماری گام ۳٫۳ و تصمیم مالک پروژه روی کارنامه می‌ماند.",
++                            style = MaterialTheme.typography.labelSmall,
++                            color = GoldBright
++                        )
++                    }
+                     val hasEval = ledger.evaluatedCount > 0
+                     Spacer(modifier = Modifier.height(12.dp))
+                     Text(
+@@ -253,6 +262,60 @@ fun LedgerAndHealthScreen(
+                 }
+             }
+ 
++            // Per-action honest breakdown: BUY_CANDIDATE separate from WAIT/NO_DATA
++            if (ledger.perAction.isNotEmpty()) {
++                item(key = "ledger_per_action_card") {
++                    Glass3DCard(
++                        rimColor = CyanAccent,
++                        modifier = Modifier.testTag("ledger_per_action_card")
++                    ) {
++                        Text(
++                            text = "تفکیک کارنامه بر اساس نوع توصیه",
++                            style = MaterialTheme.typography.titleMedium,
++                            color = TextPrimary,
++                            fontWeight = FontWeight.ExtraBold
++                        )
++                        Spacer(modifier = Modifier.height(4.dp))
++                        Text(
++                            text = "آمار خرید پذیرفته‌شده (BUY_CANDIDATE) جدا از توصیه‌های WAIT محاسبه می‌شود؛ انتظار/نفی‌شده‌ها هرگز در نرخ موفقیت خرید شمرده نمی‌شوند.",
++                            style = MaterialTheme.typography.bodySmall,
++                            color = TextSecondary
++                        )
++                        Spacer(modifier = Modifier.height(10.dp))
++                        ledger.perAction.forEach { pa ->
++                            val accent = if (pa.actionCode == "BUY_CANDIDATE") EmeraldAccent else GoldAccent
++                            Row(
++                                modifier = Modifier
++                                    .fillMaxWidth()
++                                    .padding(vertical = 6.dp),
++                                horizontalArrangement = Arrangement.SpaceBetween,
++                                verticalAlignment = Alignment.CenterVertically
++                            ) {
++                                Column(modifier = Modifier.weight(1f)) {
++                                    Text(
++                                        text = "${pa.actionLabelFa} • ${PersianNormalizer.toPersianDigits(pa.totalCount.toString())} توصیه (${PersianNormalizer.toPersianDigits(pa.evaluatedCount.toString())} ارزیابی‌شده)",
++                                        style = MaterialTheme.typography.labelMedium,
++                                        color = TextPrimary,
++                                        fontWeight = FontWeight.SemiBold
++                                    )
++                                    if (pa.actionCode == "BUY_CANDIDATE") {
++                                        Text(
++                                            text = "خوردن هدف: ${PersianNormalizer.toPersianDigits(pa.targetHitCount.toString())} • خوردن حد ضرر: ${PersianNormalizer.toPersianDigits(pa.stopHitCount.toString())}",
++                                            style = MaterialTheme.typography.labelSmall,
++                                            color = TextMuted
++                                        )
++                                    }
++                                }
++                                StatusPillBadge(
++                                    text = "نرخ موفقیت: ${CurrencyFormatter.formatPercent(pa.winRatePct, false)}",
++                                    accentColor = accent
++                                )
++                            }
++                        }
++                    }
++                }
++            }
++
+             if (ledger.records.isEmpty()) {
+                 item(key = "ledger_empty_card") {
+                     Glass3DCard(rimColor = GoldAccent.copy(alpha = 0.5f)) {
+@@ -321,6 +384,28 @@ fun LedgerAndHealthScreen(
+                             modifier = Modifier.weight(1f)
+                         )
+                     }
++                    if (rec.targetHit == true || rec.stopHit == true) {
++                        Spacer(modifier = Modifier.height(8.dp))
++                        Row(
++                            modifier = Modifier.fillMaxWidth(),
++                            horizontalArrangement = Arrangement.spacedBy(8.dp)
++                        ) {
++                            if (rec.targetHit == true) {
++                                StatusPillBadge(
++                                    text = "هدف لمس شد ✓",
++                                    accentColor = EmeraldAccent,
++                                    modifier = Modifier.testTag("ledger_target_hit_badge")
++                                )
++                            }
++                            if (rec.stopHit == true) {
++                                StatusPillBadge(
++                                    text = "حد ضرر لمس شد ✕",
++                                    accentColor = RoseAccent,
++                                    modifier = Modifier.testTag("ledger_stop_hit_badge")
++                                )
++                            }
++                        }
++                    }
+                     if (!rec.evaluated) {
+                         Spacer(modifier = Modifier.height(6.dp))
+                         Text(
+diff --git a/backend/app/config.py b/backend/app/config.py
+index 318c6de..064d227 100644
+--- a/backend/app/config.py
++++ b/backend/app/config.py
+@@ -84,6 +84,14 @@ class Settings:
+     min_rr_after_fees: float = 1.5
+     trailing_atr_multiple: float = 2.0
+ 
++    # Phase 3 honest ledger: the experimental label stays ON by default; it is the
++    # project owner's explicit decision (documented in the Phase 3 report) that turns
++    # it off — never an automatic threshold.
++    ledger_experimental_label: bool = field(
++        default_factory=lambda: os.getenv("LEDGER_EXPERIMENTAL_LABEL", "true").strip().lower()
++        in ("1", "true", "yes", "on")
++    )
++
+     # Tehran market calendar (all configurable; verify official exchange hours before deploy)
+     tehran_tz: str = field(default_factory=lambda: os.getenv("TEHRAN_TZ", "Asia/Tehran"))
+     market_open_time: str = field(default_factory=lambda: os.getenv("MARKET_OPEN_TIME", "09:00"))
+diff --git a/backend/app/db.py b/backend/app/db.py
+index cabe2f5..66bc9a0 100644
+--- a/backend/app/db.py
++++ b/backend/app/db.py
+@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS recommendation_ledger (
+     ticker TEXT NOT NULL,
+     role TEXT NOT NULL,
+     action_code TEXT NOT NULL,
++    horizon TEXT,
++    engine_version TEXT,
+     confluence_score INTEGER NOT NULL,
+     price_at_rec_rial INTEGER NOT NULL,
+     stop_loss_rial REAL,
