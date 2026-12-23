@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.local.AppSettings
 import com.example.data.model.LedgerPerformanceSummary
 import com.example.data.model.ProviderStatus
@@ -72,6 +73,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.util.CurrencyFormatter
 import com.example.util.CurrencyUnit
+import com.example.util.JalaliCalendar
 import com.example.util.PersianNormalizer
 
 @Composable
@@ -149,27 +151,84 @@ fun LedgerAndHealthScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    StatusPillBadge(
+                        text = "آزمایشی — تا اتمام اعتبارسنجی آماری",
+                        accentColor = GoldAccent
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "منبع داده: سرور FastAPI (رکوردهای واقعی recommendation_ledger) • کل توصیه‌ها: ${PersianNormalizer.toPersianDigits(ledger.totalRecommendations.toString())} • ارزیابی‌شده: ${PersianNormalizer.toPersianDigits(ledger.evaluatedCount.toString())}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanBright
+                    )
+                    if (ledger.dataNoteFa != null) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = ledger.dataNoteFa,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (ledger.dataNoteFa.contains("خطا")) RoseAccent else GoldBright,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    val hasEval = ledger.evaluatedCount > 0
                     Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "میانگین بازده (پس از ارزیابی روزهای معاملاتی)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         MetricKeyValueBox(
                             label = "میانگین ۵ روزه",
-                            value = CurrencyFormatter.formatPercent(ledger.avg5dReturnPct),
+                            value = if (hasEval) CurrencyFormatter.formatPercent(ledger.avg5dReturnPct) else "—",
                             valueColor = pnlColor(ledger.avg5dReturnPct),
                             modifier = Modifier.weight(1f)
                         )
                         MetricKeyValueBox(
                             label = "میانگین ۲۰ روزه",
-                            value = CurrencyFormatter.formatPercent(ledger.avg20dReturnPct),
+                            value = if (hasEval) CurrencyFormatter.formatPercent(ledger.avg20dReturnPct) else "—",
                             valueColor = pnlColor(ledger.avg20dReturnPct),
                             modifier = Modifier.weight(1f)
                         )
                         MetricKeyValueBox(
                             label = "میانگین ۶۰ روزه",
-                            value = CurrencyFormatter.formatPercent(ledger.avg60dReturnPct),
+                            value = if (hasEval) CurrencyFormatter.formatPercent(ledger.avg60dReturnPct) else "—",
                             valueColor = pnlColor(ledger.avg60dReturnPct),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "میانه بازده (مقاوم به داده پرت)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MetricKeyValueBox(
+                            label = "میانه ۵ روزه",
+                            value = CurrencyFormatter.formatPercentOrDash(ledger.median5dReturnPct),
+                            valueColor = pnlColor(ledger.median5dReturnPct ?: 0.0),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricKeyValueBox(
+                            label = "میانه ۲۰ روزه",
+                            value = CurrencyFormatter.formatPercentOrDash(ledger.median20dReturnPct),
+                            valueColor = pnlColor(ledger.median20dReturnPct ?: 0.0),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricKeyValueBox(
+                            label = "میانه ۶۰ روزه",
+                            value = CurrencyFormatter.formatPercentOrDash(ledger.median60dReturnPct),
+                            valueColor = pnlColor(ledger.median60dReturnPct ?: 0.0),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -180,13 +239,13 @@ fun LedgerAndHealthScreen(
                     ) {
                         MetricKeyValueBox(
                             label = "شاخص کل (۲۰ روزه)",
-                            value = CurrencyFormatter.formatPercent(ledger.tedpix20dBenchmarkPct),
+                            value = if (hasEval) CurrencyFormatter.formatPercent(ledger.tedpix20dBenchmarkPct) else "—",
                             valueColor = CyanBright,
                             modifier = Modifier.weight(1f)
                         )
                         MetricKeyValueBox(
                             label = "آلفای سیستم نسبت به شاخص",
-                            value = CurrencyFormatter.formatPercent(ledger.alphaVsIndexPct),
+                            value = if (hasEval) CurrencyFormatter.formatPercent(ledger.alphaVsIndexPct) else "—",
                             valueColor = EmeraldAccent,
                             modifier = Modifier.weight(1f)
                         )
@@ -194,8 +253,27 @@ fun LedgerAndHealthScreen(
                 }
             }
 
+            if (ledger.records.isEmpty()) {
+                item(key = "ledger_empty_card") {
+                    Glass3DCard(rimColor = GoldAccent.copy(alpha = 0.5f)) {
+                        Text(
+                            text = "هنوز داده‌ای ثبت نشده",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = ledger.dataNoteFa ?: "کارنامه فقط از توصیه‌های واقعی ثبت‌شده در سرور ساخته می‌شود؛ هیچ رکورد ساختگی نمایش داده نمی‌شود.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (ledger.dataNoteFa?.contains("خطا") == true) RoseAccent else TextSecondary
+                        )
+                    }
+                }
+            }
+
             items(ledger.records, key = { it.id }) { rec ->
-                Glass3DCard(rimColor = pnlColor(rec.eval20dPct).copy(alpha = 0.45f)) {
+                Glass3DCard(rimColor = pnlColor(rec.eval20dPct ?: 0.0).copy(alpha = 0.45f)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -226,21 +304,29 @@ fun LedgerAndHealthScreen(
                     ) {
                         MetricKeyValueBox(
                             label = "۵ روزه",
-                            value = CurrencyFormatter.formatPercent(rec.eval5dPct),
-                            valueColor = pnlColor(rec.eval5dPct),
+                            value = CurrencyFormatter.formatPercentOrDash(rec.eval5dPct),
+                            valueColor = pnlColor(rec.eval5dPct ?: 0.0),
                             modifier = Modifier.weight(1f)
                         )
                         MetricKeyValueBox(
                             label = "۲۰ روزه",
-                            value = CurrencyFormatter.formatPercent(rec.eval20dPct),
-                            valueColor = pnlColor(rec.eval20dPct),
+                            value = CurrencyFormatter.formatPercentOrDash(rec.eval20dPct),
+                            valueColor = pnlColor(rec.eval20dPct ?: 0.0),
                             modifier = Modifier.weight(1f)
                         )
                         MetricKeyValueBox(
                             label = "۶۰ روزه",
-                            value = CurrencyFormatter.formatPercent(rec.eval60dPct),
-                            valueColor = pnlColor(rec.eval60dPct),
+                            value = CurrencyFormatter.formatPercentOrDash(rec.eval60dPct),
+                            valueColor = pnlColor(rec.eval60dPct ?: 0.0),
                             modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (!rec.evaluated) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "این توصیه هنوز ارزیابی نشده است (دوره ۵/۲۰/۶۰ روز معاملاتی کامل نشده).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
                         )
                     }
                 }
@@ -276,26 +362,42 @@ fun LedgerAndHealthScreen(
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
-                                    text = if (settings.isLiveFastApiMode) {
-                                        "اتصال زنده به سرور FastAPI"
-                                    } else {
-                                        "حالت شبیه‌ساز آفلاین بورس تهران (پیش‌فرض)"
+                                    text = when {
+                                        settings.isLiveFastApiMode -> "اتصال زنده به سرور FastAPI"
+                                        BuildConfig.DEBUG -> "حالت آفلاین آزمایشی (فقط دیباگ)"
+                                        else -> "اتصال زنده به سرور FastAPI (ثابت در نسخه انتشار)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (settings.isLiveFastApiMode) EmeraldAccent else GoldBright
                                 )
                             }
                         }
-                        Switch(
-                            checked = settings.isLiveFastApiMode,
-                            onCheckedChange = onToggleLiveFastApi,
-                            modifier = Modifier.testTag("live_fastapi_toggle"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = DeepNavyBg,
-                                checkedTrackColor = EmeraldAccent
+                        if (BuildConfig.DEBUG) {
+                            Switch(
+                                checked = settings.isLiveFastApiMode,
+                                onCheckedChange = onToggleLiveFastApi,
+                                modifier = Modifier.testTag("live_fastapi_toggle"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = DeepNavyBg,
+                                    checkedTrackColor = EmeraldAccent
+                                )
                             )
-                        )
+                        } else {
+                            Text(
+                                text = "Live",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = EmeraldAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "توکن دسترسی (API_TOKEN) هنگام ساخت برنامه از GitHub Secrets داخل آن قرار می‌گیرد و در درخواست‌ها به‌صورت هدر Authorization ارسال می‌شود.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
 
                     Spacer(modifier = Modifier.height(12.dp))
 
@@ -431,6 +533,24 @@ fun LedgerAndHealthScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "منبع داده: سرور FastAPI • آخرین بررسی: ${JalaliCalendar.formatEpochToJalaliDateTime(health.checkedAtEpoch)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanBright
+                    )
+                    if (!health.stopLossMessageFa.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "وضعیت حد ضرر لات‌ها: ${health.stopLossMessageFa}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (health.stopLossUncoveredCount > 0) GoldBright else EmeraldAccent,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -442,7 +562,11 @@ fun LedgerAndHealthScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "فضای آزاد دیسک کانتینر (SQLite WAL): ${PersianNormalizer.toPersianDigits(String.format("%.2f", health.diskFreeGb))} گیگابایت",
+                            text = if (health.diskFreeGb > 0.0) {
+                                "فضای آزاد دیسک کانتینر (SQLite WAL): ${PersianNormalizer.toPersianDigits(String.format("%.2f", health.diskFreeGb))} گیگابایت"
+                            } else {
+                                "فضای آزاد دیسک کانتینر: نامشخص"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = EmeraldAccent
                         )

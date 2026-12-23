@@ -8,6 +8,16 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+fun escapeBuildConfigString(value: String): String =
+  "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+// Server URL and access token are injected from environment variables or -P properties
+// (GitHub Actions passes API_BASE_URL and API_TOKEN from repository secrets).
+val apiBaseUrl: String =
+  (System.getenv("API_BASE_URL") ?: providers.gradleProperty("API_BASE_URL").orNull ?: "").trim()
+val apiToken: String =
+  (System.getenv("API_TOKEN") ?: providers.gradleProperty("API_TOKEN").orNull ?: "").trim()
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -16,8 +26,11 @@ android {
     applicationId = "com.aistudio.bourseintel.krmxvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "2.2.0"
+
+    buildConfigField("String", "API_BASE_URL", escapeBuildConfigString(apiBaseUrl))
+    buildConfigField("String", "API_TOKEN", escapeBuildConfigString(apiToken))
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -46,9 +46,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.example.data.local.PortfolioLotEntity
 import com.example.data.model.EvidenceBundle
 import com.example.data.model.InstrumentInfo
+import com.example.data.model.PortfolioLotView
 import com.example.data.model.PortfolioSummary
 import com.example.ui.components.EvidenceButton
 import com.example.ui.components.Glass3DCard
@@ -76,32 +76,31 @@ import com.example.util.PersianNormalizer
 
 @Composable
 fun PortfolioScreen(
-    lots: List<PortfolioLotEntity>,
+    lots: List<PortfolioLotView>,
     summary: PortfolioSummary,
     instruments: List<InstrumentInfo>,
+    catalogQuery: String,
     unit: CurrencyUnit,
+    isLoading: Boolean,
+    onCatalogQueryChange: (String) -> Unit,
     onAddLot: (insCode: String, quantity: Long, priceInSelectedUnit: Long, notes: String) -> Unit,
     onDeleteLot: (Long) -> Unit,
     onOpenSymbol: (String) -> Unit,
     onOpenEvidence: (EvidenceBundle) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (instruments.isEmpty()) return
-
     var showAddForm by remember { mutableStateOf(lots.isEmpty()) }
-    var selectedInstrument by remember(instruments) { mutableStateOf(instruments.first()) }
+    var selectedInstrument by remember(instruments) { mutableStateOf(instruments.firstOrNull()) }
     var quantityInput by remember { mutableStateOf("10000") }
     var priceInput by remember(selectedInstrument, unit) {
-        val defaultVal = if (unit == CurrencyUnit.TOMAN) {
-            selectedInstrument.currentPriceRial / 10L
-        } else {
-            selectedInstrument.currentPriceRial
-        }
-        mutableStateOf(defaultVal.toString())
+        val defaultVal = selectedInstrument?.let { inst ->
+            if (unit == CurrencyUnit.TOMAN) inst.currentPriceRial / 10L else inst.currentPriceRial
+        } ?: 0L
+        mutableStateOf(if (defaultVal > 0L) defaultVal.toString() else "")
     }
     var notesInput by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
-    var lotPendingDelete by remember { mutableStateOf<PortfolioLotEntity?>(null) }
+    var lotPendingDelete by remember { mutableStateOf<PortfolioLotView?>(null) }
 
     val parsedQty = PersianNormalizer.toEnglishDigits(quantityInput)
         .filter { it.isDigit() }
@@ -142,9 +141,32 @@ fun PortfolioScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
+                        Text(
+                            text = "منبع داده: سرور FastAPI" + (summary.generatedAtEpoch?.let {
+                                " • آخرین به‌روزرسانی: ${JalaliCalendar.formatEpochToJalaliDateTime(it)}"
+                            } ?: ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CyanBright
+                        )
+                        if (summary.dataNoteFa != null) {
+                            Text(
+                                text = summary.dataNoteFa,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldBright,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (isLoading) {
+                            Text(
+                                text = "در حال دریافت پرتفوی از سرور...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanAccent
+                            )
+                        }
                     }
                     Button(
                         onClick = { showAddForm = !showAddForm },
+                        enabled = instruments.isNotEmpty() || !showAddForm,
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("toggle_add_lot_form_btn"),
@@ -191,14 +213,43 @@ fun PortfolioScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
-                        text = "۱. انتخاب نماد:",
+                        text = "۱. جستجو و انتخاب نماد (از سرور):",
                         style = MaterialTheme.typography.labelLarge,
                         color = TextSecondary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = catalogQuery,
+                        onValueChange = onCatalogQueryChange,
+                        label = { Text("جستجوی نماد یا نام شرکت") },
+                        placeholder = { Text("مثلاً فولاد یا فملی") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("lot_symbol_search_input"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CyanAccent,
+                            unfocusedBorderColor = GlassBorderSubtle,
+                            focusedContainerColor = DeepNavyBg,
+                            unfocusedContainerColor = DeepNavyBg,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        )
+                    )
+                    if (instruments.isEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "نمادی در دسترس نیست؛ اتصال سرور و توکن API را بررسی کنید.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldBright,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(instruments, key = { it.insCode }) { inst ->
-                            val isChosen = inst.insCode == selectedInstrument.insCode
+                            val isChosen = inst.insCode == selectedInstrument?.insCode
                             Surface(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
@@ -364,10 +415,11 @@ fun PortfolioScreen(
 
                     Button(
                         onClick = {
-                            if (parsedQty <= 0L || parsedPrice <= 0L) {
-                                validationError = "لطفاً تعداد و قیمت معتبر وارد کنید."
+                            val chosen = selectedInstrument
+                            if (parsedQty <= 0L || parsedPrice <= 0L || chosen == null) {
+                                validationError = "لطفاً نماد، تعداد و قیمت معتبر وارد کنید."
                             } else {
-                                onAddLot(selectedInstrument.insCode, parsedQty, parsedPrice, notesInput)
+                                onAddLot(chosen.insCode, parsedQty, parsedPrice, notesInput)
                                 notesInput = ""
                                 validationError = null
                                 showAddForm = false
@@ -413,22 +465,49 @@ fun PortfolioScreen(
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
-                    text = "سود خالص کل: ${CurrencyFormatter.formatPercent(summary.totalNetPnlPct)}",
+                    text = if (summary.holdings.isEmpty()) "سود خالص کل: —" else "سود خالص کل: ${CurrencyFormatter.formatPercent(summary.totalNetPnlPct)}",
                     style = MaterialTheme.typography.labelLarge,
-                    color = pnlColor(summary.totalNetPnlPct),
+                    color = if (summary.holdings.isEmpty()) TextMuted else pnlColor(summary.totalNetPnlPct),
                     fontWeight = FontWeight.Bold
                 )
             }
         }
 
+        if (lots.isEmpty()) {
+            item(key = "empty_lots") {
+                Glass3DCard(
+                    rimColor = GoldAccent.copy(alpha = 0.5f),
+                    modifier = Modifier.testTag("empty_portfolio_card")
+                ) {
+                    Text(
+                        text = "هنوز داده‌ای ثبت نشده",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (summary.dataNoteFa != null && summary.dataNoteFa.contains("خطا")) {
+                            summary.dataNoteFa
+                        } else {
+                            "پله‌های خرید خود را از فرم بالا ثبت کنید تا در سرور ذخیره شود و حد ضرر آن محاسبه گردد."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (summary.dataNoteFa != null && summary.dataNoteFa.contains("خطا")) RoseAccent else TextSecondary
+                    )
+                }
+            }
+        }
+
         items(lots, key = { it.id }) { lot ->
             val inst = instruments.firstOrNull { it.insCode == lot.insCode }
-            val currentPrice = inst?.currentPriceRial ?: lot.buyPriceRial
-            val netPnlPct = BourseMath.netProfitLossPct(lot.buyPriceRial, currentPrice)
+            val holding = summary.holdings.firstOrNull { it.insCode == lot.insCode }
+            val currentPrice: Long? = holding?.takeIf { it.priceAvailable }?.currentPriceRial
+            val netPnlPct: Double? = currentPrice?.let { BourseMath.netProfitLossPct(lot.buyPriceRial, it) }
             val breakEven = BourseMath.breakEvenPriceRial(lot.buyPriceRial)
 
             Glass3DCard(
-                rimColor = pnlColor(netPnlPct).copy(alpha = 0.55f),
+                rimColor = (netPnlPct?.let { pnlColor(it) } ?: GoldAccent).copy(alpha = 0.55f),
                 onClick = { onOpenSymbol(lot.insCode) },
                 modifier = Modifier.testTag("portfolio_lot_item_${lot.id}")
             ) {
@@ -481,9 +560,48 @@ fun PortfolioScreen(
                     )
                     MetricKeyValueBox(
                         label = "بازده خالص",
-                        value = CurrencyFormatter.formatPercent(netPnlPct),
-                        valueColor = pnlColor(netPnlPct),
+                        value = CurrencyFormatter.formatPercentOrDash(netPnlPct),
+                        valueColor = pnlColor(netPnlPct ?: 0.0),
                         modifier = Modifier.weight(0.9f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricKeyValueBox(
+                        label = "قیمت روز (سرور)",
+                        value = CurrencyFormatter.formatPriceOrDash(currentPrice, unit, false),
+                        valueColor = TextPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricKeyValueBox(
+                        label = "حد ضرر ثبت‌شده",
+                        value = lot.stopLossRial?.let { CurrencyFormatter.formatPrice(it, unit, false) } ?: "بدون حد ضرر",
+                        valueColor = if (lot.stopLossRial != null) RoseAccent else GoldBright,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (currentPrice == null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = holding?.priceUnavailableReasonFa
+                            ?: "قیمت لحظه‌ای این نماد از سرور در دسترس نیست؛ بازده محاسبه نمی‌شود.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GoldBright,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (lot.stopLossRial == null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "این لات بدون حد ضرر ذخیره شده است (تاریخچه کندل قبل از خرید در دسترس نبود).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GoldBright
                     )
                 }
 
@@ -496,10 +614,11 @@ fun PortfolioScreen(
                     )
                 }
 
-                if (inst != null) {
+                val evidenceBundle = holding?.evidence ?: inst?.evidence
+                if (evidenceBundle != null) {
                     Spacer(modifier = Modifier.height(10.dp))
                     EvidenceButton(
-                        onClick = { onOpenEvidence(inst.evidence) },
+                        onClick = { onOpenEvidence(evidenceBundle) },
                         modifier = Modifier.fillMaxWidth(),
                         tag = "lot_evidence_${lot.id}"
                     )

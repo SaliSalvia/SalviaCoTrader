@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.example.util.CurrencyUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -17,8 +18,8 @@ private val Context.bourseDataStore: DataStore<Preferences> by preferencesDataSt
 
 data class AppSettings(
     val currencyUnit: CurrencyUnit = CurrencyUnit.TOMAN,
-    val isLiveFastApiMode: Boolean = false,
-    val serverBaseUrl: String = "https://api.example.ir",
+    val isLiveFastApiMode: Boolean = true,
+    val serverBaseUrl: String = BuildConfig.API_BASE_URL,
     val onboardingSeen: Boolean = false
 )
 
@@ -35,8 +36,9 @@ class AppPreferencesRepository(private val context: Context) {
         val unit = runCatching { CurrencyUnit.valueOf(unitStr) }.getOrDefault(CurrencyUnit.TOMAN)
         AppSettings(
             currencyUnit = unit,
-            isLiveFastApiMode = prefs[Keys.LIVE_FASTAPI_MODE] ?: false,
-            serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: "https://api.example.ir",
+            // Release default is live API mode. Offline simulator exists only in debug builds.
+            isLiveFastApiMode = prefs[Keys.LIVE_FASTAPI_MODE] ?: true,
+            serverBaseUrl = prefs[Keys.SERVER_BASE_URL] ?: BuildConfig.API_BASE_URL,
             onboardingSeen = prefs[Keys.ONBOARDING_SEEN] ?: false
         )
     }
