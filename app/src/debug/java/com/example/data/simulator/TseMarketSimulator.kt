@@ -64,13 +64,13 @@ object TseMarketSimulator {
         instrument: InstrumentInfo,
         ownedLots: List<PortfolioLotEntity>
     ): SymbolAnalysisResult {
+        // Phase 2 fixed weights: news is no longer part of the score
         val confluence = BourseMath.calculateConfluenceScore(
             technical = instrument.techScore,
-            fundamentalCodal = instrument.fundScore,
-            verifiedNews = instrument.newsScore,
-            macroCommodity = instrument.macroScore,
+            fundamental = instrument.fundScore,
+            riskReward = instrument.rrScore,
             orderbookFlow = instrument.flowScore,
-            riskReward = instrument.rrScore
+            macroCommodity = instrument.macroScore
         )
 
         val riskLevel = when {
@@ -97,20 +97,18 @@ object TseMarketSimulator {
         val buyerAction = when {
             instrument.isHalted || instrument.isSellQueueLocked -> {
                 guardrailNote = "قانون ایمنی نقدشوندگی: به دلیل قفل صف فروش یا ریسک توقف، ورود مسدود است."
-                BuyerActionCode.AVOID
+                BuyerActionCode.WAIT
             }
             instrument.isDowntrend && instrument.isCodalNegative -> {
                 guardrailNote = "قانون ضدضرر: روند نزولی همزمان با گزارش کدال منفی است؛ ورود ممنوع."
-                BuyerActionCode.AVOID
+                BuyerActionCode.WAIT
             }
             grossUpsidePct < BourseMath.MIN_SAFE_NET_TARGET_PCT -> {
                 guardrailNote = "قانون کارمزد و سربه‌سر: فاصله تا مقاومت کمتر از ۲.۸٪ است؛ پس از کسر ۱.۲۵٪ کارمزد توجیه ندارد."
                 BuyerActionCode.WAIT
             }
             confluence >= 84 && instrument.volumeRatioToMonthly >= 1.8 && !instrument.isBuyQueueLocked ->
-                BuyerActionCode.BUY_NOW
-            confluence >= 76 -> BuyerActionCode.SCALE_IN
-            confluence >= 68 -> BuyerActionCode.BUY_PULLBACK
+                BuyerActionCode.BUY_CANDIDATE
             else -> {
                 guardrailNote = "امتیاز هم‌گرایی زیر حد نصاب امن ۷۵ است؛ صبر تا تایید شواهد توصیه می‌شود."
                 BuyerActionCode.WAIT
@@ -120,19 +118,17 @@ object TseMarketSimulator {
         val entryLow = (instrument.currentPriceRial * 0.985).roundToLong()
         val entryHigh = (instrument.currentPriceRial * 1.008).roundToLong()
         val buyerRationale = when (buyerAction) {
-            BuyerActionCode.BUY_NOW -> "هم‌راستایی کامل شکست مقاومت، ورود پول حقیقی و رشد فروش ماهانه کدال با نسبت ریسک به ریوارد جذاب."
-            BuyerActionCode.SCALE_IN -> "روند میان‌مدت صعودی و بنیادی قوی است؛ ورود در دو پله ریسک نوسان روزانه را کنترل می‌کند."
-            BuyerActionCode.BUY_PULLBACK -> "سهم بنیادی قابل قبول دارد اما قیمت کمی از حمایت فاصله گرفته؛ روی اصلاح تا محدوده خرید کمین کنید."
+            BuyerActionCode.BUY_CANDIDATE -> "هم‌راستایی کامل شکست مقاومت، ورود پول حقیقی و نسبت ریسک به ریوارد جذاب (شبیه‌ساز آفلاین دیباگ)."
             BuyerActionCode.WAIT -> "در قیمت فعلی حاشیه سود خالص پس از کارمزد ۱.۲۵٪ کافی نیست یا شواهد هنوز هم‌گرا نشده‌اند."
-            BuyerActionCode.AVOID -> "ریسک افت بیشتر یا عدم نقدشوندگی بالاست؛ حفظ اصل سرمایه اولویت مطلق دارد."
+            BuyerActionCode.NO_DATA -> "داده کافی برای صدور سیگنال وجود ندارد؛ پیش‌فرض سیستم صبر است."
         }
 
         val buyerCard = BuyerCard(
             actionCode = buyerAction,
             entryLowRial = entryLow,
             entryHighRial = entryHigh,
-            step1Pct = if (buyerAction == BuyerActionCode.BUY_NOW) 60 else 40,
-            step2Pct = if (buyerAction == BuyerActionCode.BUY_NOW) 40 else 60,
+            step1Pct = if (buyerAction == BuyerActionCode.BUY_CANDIDATE) 60 else 40,
+            step2Pct = if (buyerAction == BuyerActionCode.BUY_CANDIDATE) 40 else 60,
             stopLossRial = instrument.atrStopLossRial,
             targetRial = instrument.resistanceRial,
             netExpectedProfitPct = netUpsidePct,
@@ -166,12 +162,9 @@ object TseMarketSimulator {
 
         val holderAction = when {
             instrument.currentPriceRial <= instrument.atrStopLossRial ||
-                (instrument.isDowntrend && instrument.isCodalNegative) -> HolderActionCode.EXIT_FAST
-            netPnlPct >= 10.0 && grossUpsidePct < 4.5 -> HolderActionCode.PARTIAL_SELL
-            confluence >= 82 && !instrument.isDowntrend && netPnlPct >= 2.0 -> HolderActionCode.HOLD_MEDIUM
-            confluence >= 75 && !instrument.isDowntrend -> HolderActionCode.HOLD_SHORT
-            avgDownLocked -> HolderActionCode.EXIT_FAST
-            else -> HolderActionCode.PARTIAL_SELL
+                (instrument.isDowntrend && instrument.isCodalNegative) ||
+                avgDownLocked -> HolderActionCode.EXIT_ALERT
+            else -> HolderActionCode.HOLD
         }
 
         val trailingStop = max(
@@ -184,11 +177,8 @@ object TseMarketSimulator {
         } else null
 
         val holderRationale = when (holderAction) {
-            HolderActionCode.HOLD_MEDIUM -> "روند صعودی و بنیادی کدال حامی سهم است؛ با رعایت حد ضرر متحرک برای هدف میان‌مدت نگهداری کنید."
-            HolderActionCode.HOLD_SHORT -> "جریان پول مثبت است؛ تا زمانی که حمایت کلیدی حفظ شود، سهم را نگه دارید."
-            HolderActionCode.SCALE_IN_SAFE -> "پوزیشن در سود و روند تاییدشده است؛ افزودن پله‌ای با رعایت حد ضرر مجاز است."
-            HolderActionCode.PARTIAL_SELL -> "قیمت به مقاومت نزدیک شده است؛ ذخیره بخشی از سود (۳۰ تا ۵۰٪) از برگشت سود جلوگیری می‌کند."
-            HolderActionCode.EXIT_FAST -> "ساختار تکنیکال و جریان نقدینگی تضعیف شده؛ برای جلوگیری از تعمیق ضرر، خروج منضبط اولویت دارد."
+            HolderActionCode.HOLD -> "روند و شواهد حامی سهم است؛ تا زمانی که حد ضرر متحرک حفظ شود، سهم را نگه دارید."
+            HolderActionCode.EXIT_ALERT -> "ساختار تکنیکال یا شواهد تضعیف شده؛ برای جلوگیری از تعمیق ضرر، خروج منضبط اولویت دارد."
         }
 
         val holderCard = HolderCard(
@@ -217,9 +207,8 @@ object TseMarketSimulator {
     fun evaluateTrafficLight(action: HolderActionCode, avgDownLocked: Boolean): TrafficLight {
         if (avgDownLocked) return TrafficLight.RED
         return when (action) {
-            HolderActionCode.HOLD_MEDIUM, HolderActionCode.HOLD_SHORT, HolderActionCode.SCALE_IN_SAFE -> TrafficLight.GREEN
-            HolderActionCode.PARTIAL_SELL -> TrafficLight.AMBER
-            HolderActionCode.EXIT_FAST -> TrafficLight.RED
+            HolderActionCode.HOLD -> TrafficLight.GREEN
+            HolderActionCode.EXIT_ALERT -> TrafficLight.RED
         }
     }
 
@@ -336,6 +325,10 @@ object TseMarketSimulator {
             } else {
                 SafetyBadge.CAUTION_BEST_AVAILABLE
             }
+            val stop = inst.atrStopLossRial
+            val rr = if (inst.currentPriceRial > stop) {
+                (targetRial - inst.currentPriceRial).toDouble() / (inst.currentPriceRial - stop).toDouble()
+            } else 0.0
             return HotPickCard(
                 rank = rank,
                 insCode = inst.insCode,
@@ -348,31 +341,13 @@ object TseMarketSimulator {
                 entryHighRial = (inst.currentPriceRial * 1.006).roundToLong(),
                 targetRial = targetRial,
                 netExpectedProfitPct = netProfit,
-                stopLossRial = inst.atrStopLossRial,
+                stopLossRial = stop,
                 actionLabelFa = actionLabel,
                 shortReasonFa = reason,
-                evidence = inst.evidence
+                evidence = inst.evidence,
+                riskRewardRatio = rr
             )
         }
-
-        val intraday = listOf(
-            makeCard(
-                1, "اهرم", 86, 1.046, "نوسان کنترل‌شده (پله‌ای)",
-                "حجم ۲.۶ برابری، قدرت خریدار ۲.۳ و حباب NAV منفی ۱.۴٪ بدون قفل صف خرید."
-            ),
-            makeCard(
-                2, "شپنا", 81, 1.043, "ورود سریع با حد ضرر کوتاه",
-                "کندل ۲ دقیقه‌ای صعودی بالای VWAP همراه با ورود ۲۴ میلیارد تومان پول حقیقی."
-            ),
-            makeCard(
-                3, "وبملت", 77, 1.041, "خرید روی پولبک لحظه‌ای",
-                "شکست مقاومت روزانه با افزایش سرانه خریدار به ۶۸ میلیون تومان."
-            ),
-            makeCard(
-                4, "وتجارت", 71, 1.040, "فقط زیر نظر — احتیاط",
-                "مومنتوم لحظه‌ای مثبت اما زیر حد نصاب ۷۵؛ فقط با حجم کوچک و حد ضرر دقیق."
-            )
-        )
 
         val shortTerm = listOf(
             makeCard(
@@ -415,12 +390,11 @@ object TseMarketSimulator {
         return HotPicksResult(
             generatedAtEpoch = System.currentTimeMillis(),
             marketRegime = MarketRegime(
-                state = "CAUTIOUS_SIDEWAYS",
-                titleFa = "رژیم بازار: خنثی متمایل به احتیاط",
-                summaryFa = "روند شاخص کل در محدوده مقاومتی متعادل است؛ ورود فقط به‌صورت پله‌ای، با کسر ۱.۲۵٪ کارمزد و رعایت دقیق حد ضرر ATR توصیه می‌شود.",
+                state = "BULLISH",
+                titleFa = "رژیم بازار: صعودی/مجاز (شبیه‌ساز آفلاین دیباگ)",
+                summaryFa = "خروجی این صفحه در حالت آفلاین ساختگی و فقط برای تست رابط است؛ دادهٔ بازار واقعی نیست.",
                 isNegative = false
             ),
-            intradayHours = intraday,
             shortTermDays = shortTerm,
             mediumTerm45d = mediumTerm
         )

@@ -118,21 +118,40 @@ data class Metrics3D(
     val riskLevel: RiskLevel
 )
 
+// Phase 2 vocabulary (backend/app/schemas.py): only BUY_CANDIDATE is a buy signal.
 enum class BuyerActionCode(val labelFa: String) {
-    BUY_NOW("ورود سریع"),
-    SCALE_IN("خرید پله‌ای"),
-    BUY_PULLBACK("کمین در اصلاح"),
+    BUY_CANDIDATE("کاندیدای خرید"),
     WAIT("دست نگه دار (صبر)"),
-    AVOID("پرهیز قطعی")
+    NO_DATA("داده کافی نیست")
 }
 
 enum class HolderActionCode(val labelFa: String) {
-    HOLD_SHORT("نگهداری کوتاه‌مدت"),
-    HOLD_MEDIUM("نگهداری میان‌مدت"),
-    SCALE_IN_SAFE("اضافه‌کردن امن"),
-    PARTIAL_SELL("فروش پله‌ای (سیو سود)"),
-    EXIT_FAST("خروج سریع / حد ضرر")
+    HOLD("نگهداری"),
+    EXIT_ALERT("هشدار خروج")
 }
+
+data class SignalBlockerView(
+    val code: String,
+    val messageFa: String
+)
+
+/** UI view of backend SignalContract (single Phase 2 signal contract). */
+data class SignalView(
+    val action: String,
+    val horizon: String = "SHORT",
+    val dataDate: Int? = null,
+    val entryLowRial: Long = 0L,
+    val entryHighRial: Long = 0L,
+    val stopLossRial: Long? = null,
+    val targetRial: Long? = null,
+    val rrAfterFees: Double? = null,
+    val positionPct: Double = 0.0,
+    val reasons: List<String> = emptyList(),
+    val blockers: List<SignalBlockerView> = emptyList(),
+    val status: String = "EXPERIMENTAL",
+    val engineVersion: String = "2.2.0",
+    val dataSource: String = ""
+)
 
 data class BuyerCard(
     val actionCode: BuyerActionCode,
@@ -171,11 +190,11 @@ data class SymbolAnalysisResult(
     val dataDateInt: Int? = null,
     val lastPriceRial: Long? = null,
     val closePriceRial: Long? = null,
+    val signal: SignalView? = null,
     val dataSourceLabelFa: String = "سرور FastAPI"
 )
 
 enum class HotPickHorizon(val titleFa: String, val subtitleFa: String) {
-    INTRADAY_HOURS("چند ساعته", "همان‌روز / T+1"),
     SHORT_TERM_DAYS("کوتاه‌مدت", "۳ تا ۱۰ روز کاری"),
     MEDIUM_TERM_45D("میان‌مدت", "۱۵ تا ۴۵ روز کاری")
 }
@@ -201,6 +220,8 @@ data class HotPickCard(
     val actionLabelFa: String,
     val shortReasonFa: String,
     val evidence: EvidenceBundle,
+    val riskRewardRatio: Double = 0.0,
+    val signal: SignalView? = null,
     val dataDateInt: Int? = null
 )
 
@@ -208,13 +229,15 @@ data class MarketRegime(
     val state: String,
     val titleFa: String,
     val summaryFa: String,
-    val isNegative: Boolean
+    val isNegative: Boolean,
+    val breadthGreenPct: Double = 0.0,
+    val indexAboveEma50: Boolean? = null,
+    val indexDataAvailable: Boolean = false
 )
 
 data class HotPicksResult(
     val generatedAtEpoch: Long,
     val marketRegime: MarketRegime,
-    val intradayHours: List<HotPickCard>,
     val shortTermDays: List<HotPickCard>,
     val mediumTerm45d: List<HotPickCard>,
     val dataSourceLabelFa: String = "اسکن زنده سرور FastAPI"

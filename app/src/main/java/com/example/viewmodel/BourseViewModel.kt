@@ -51,7 +51,7 @@ data class HotPicksUiState(
     val currentStageMessageFa: String = "آماده شروع اسکن زنده سرور...",
     val stages: List<ScanStageState> = defaultStages(),
     val aiThoughtLog: String = "",
-    val selectedHorizon: HotPickHorizon = HotPickHorizon.INTRADAY_HOURS,
+    val selectedHorizon: HotPickHorizon = HotPickHorizon.SHORT_TERM_DAYS,
     val result: HotPicksResult? = null,
     val errorMessage: String? = null
 ) {

@@ -66,13 +66,20 @@ class BourseCoreUnitTest {
     }
 
     @Test
+    fun `phase 2 confluence weights are fixed and news is not part of the score`() {
+        // 0.30*80 + 0.25*70 + 0.20*60 + 0.15*90 + 0.10*50 = 72.0
+        assertEquals(72, BourseMath.calculateConfluenceScore(80, 70, 60, 90, 50))
+        assertEquals(100, BourseMath.calculateConfluenceScore(100, 100, 100, 100, 100))
+        assertEquals(0, BourseMath.calculateConfluenceScore(0, 0, 0, 0, 0))
+    }
+
+    @Test
     fun `hot picks returns 4 cards per horizon and enforces caution badge below 75`() {
         val result = TseMarketSimulator.buildHotPicksResult()
-        assertEquals(4, result.intradayHours.size)
         assertEquals(4, result.shortTermDays.size)
         assertEquals(4, result.mediumTerm45d.size)
 
-        val allCards = result.intradayHours + result.shortTermDays + result.mediumTerm45d
+        val allCards = result.shortTermDays + result.mediumTerm45d
         allCards.forEach { card ->
             if (card.confluenceScore < BourseMath.SAFE_CONFLUENCE_THRESHOLD) {
                 assertEquals(SafetyBadge.CAUTION_BEST_AVAILABLE, card.safetyBadge)
@@ -128,12 +135,31 @@ class BourseCoreUnitTest {
 
         val finalEvent = factory.parseSseLine(
             "final_result",
-            """{"market_regime":{"state":"CAUTIOUS_SIDEWAYS","summary_fa":"بازار متعادل"},"horizons":{"intraday_hours":[{"rank":1,"ins_code":"1","ticker":"فولاد","company_name":"فولاد مبارکه","current_price_rial":5480,"confluence_score":86,"safety_badge":"STRONG_CONVERGENCE","entry_zone_rial":[5400,5520],"target_rial":5800,"net_expected_profit_pct":4.6,"stop_loss_rial":5100,"action_label_fa":"خرید پله‌ای","short_reason_fa":"حجم بالا"}]}}"""
+            """{"market_regime":{"state":"BULLISH","title_fa":"رژیم بازار: صعودی/مجاز","summary_fa":"رژیم آزاد است","breadth_green_pct":52.0,"index_above_ema50":true,"index_data_available":true},"horizons":{"short_term_days":[{"rank":1,"ins_code":"1","ticker":"فولاد","company_name":"فولاد مبارکه","current_price_rial":5480,"confluence_score":86,"safety_badge":"STRONG_CONVERGENCE","entry_zone_rial":[5400,5520],"target_rial":5800,"net_expected_profit_pct":4.6,"stop_loss_rial":5100,"risk_reward_ratio":2.4,"action_label_fa":"کاندیدای خرید","short_reason_fa":"حجم بالا","signal":{"symbol":"فولاد","ins_code":"1","action":"BUY_CANDIDATE","horizon":"SHORT","entry_zone_rial":[5400,5520],"stop_loss_rial":5100,"target_rial":5800,"rr_after_fees":2.42,"position_pct":25.0,"reasons":["روند صعودی"],"blockers":[],"status":"EXPERIMENTAL","engine_version":"2.2.0","data_source":"tsetmc"}}],"medium_term_45d":[]},"blocked_candidates":[]}"""
         )
         assertTrue(finalEvent is HotPicksSseEvent.FinalResult)
-        val picks = (finalEvent as HotPicksSseEvent.FinalResult).result.intradayHours
-        assertEquals(1, picks.size)
-        assertEquals("فولاد", picks.first().ticker)
-        assertEquals(SafetyBadge.STRONG_CONVERGENCE, picks.first().safetyBadge)
+        val result = (finalEvent as HotPicksSseEvent.FinalResult).result
+        assertTrue(result.shortTermDays.size == 1)
+        assertTrue(result.mediumTerm45d.isEmpty())
+        val pick = result.shortTermDays.first()
+        assertEquals("فولاد", pick.ticker)
+        assertEquals(SafetyBadge.STRONG_CONVERGENCE, pick.safetyBadge)
+        assertEquals("BUY_CANDIDATE", pick.signal?.action)
+        assertEquals(2.42, pick.signal?.rrAfterFees ?: 0.0, 0.001)
+        assertFalse(result.marketRegime.isNegative)
+    }
+
+    @Test
+    fun `defensive regime maps to negative flag and empty horizons`() {
+        val factory = FastApiClientFactory()
+        val finalEvent = factory.parseSseLine(
+            "final_result",
+            """{"market_regime":{"state":"BEARISH_DEFENSIVE","title_fa":"رژیم بازار: تدافعی","summary_fa":"رژیم بازار تدافعی است؛ پیش‌فرض سیستم صبر است.","breadth_green_pct":20.0,"index_above_ema50":false,"index_data_available":true},"horizons":{"short_term_days":[],"medium_term_45d":[]},"blocked_candidates":[]}"""
+        )
+        assertTrue(finalEvent is HotPicksSseEvent.FinalResult)
+        val result = (finalEvent as HotPicksSseEvent.FinalResult).result
+        assertTrue(result.marketRegime.isNegative)
+        assertTrue(result.marketRegime.summaryFa.contains("تدافعی"))
+        assertTrue(result.shortTermDays.isEmpty() && result.mediumTerm45d.isEmpty())
     }
 }

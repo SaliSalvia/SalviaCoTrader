@@ -32,6 +32,7 @@ import com.example.data.remote.FastApiClientFactory
 import com.example.data.remote.PortfolioResponseDto
 import com.example.data.remote.SearchInstrumentDto
 import com.example.data.remote.mapEvidenceDto
+import com.example.data.remote.mapSignalDto
 import com.example.util.BourseMath
 import com.example.util.JalaliCalendar
 import com.example.util.PersianNormalizer
@@ -624,8 +625,8 @@ class BourseRepository(
             guardrailNoteFa = buyerDto?.guardrailNoteFa,
             evidence = buyEvidence
         )
-        val holderAction = runCatching { HolderActionCode.valueOf(holderDto?.actionCode ?: "HOLD_SHORT") }
-            .getOrDefault(HolderActionCode.HOLD_SHORT)
+        val holderAction = runCatching { HolderActionCode.valueOf(holderDto?.actionCode ?: "HOLD") }
+            .getOrDefault(HolderActionCode.HOLD)
         val holderCard = com.example.data.model.HolderCard(
             isOwned = holderDto?.isOwned ?: false,
             quantity = holderDto?.quantity ?: 0L,
@@ -648,6 +649,7 @@ class BourseRepository(
             dataDateInt = dto.dataDate,
             lastPriceRial = lastPrice.takeIf { it > 0L },
             closePriceRial = dto.closePriceRial.takeIf { it > 0L },
+            signal = mapSignalDto(dto.signal),
             dataSourceLabelFa = sourceLabel
         )
     }
@@ -738,7 +740,7 @@ class BourseRepository(
 fun trafficLightFor(action: HolderActionCode?, locked: Boolean): TrafficLight = when {
     action == null -> TrafficLight.AMBER
     locked -> TrafficLight.RED
-    action == HolderActionCode.PARTIAL_SELL -> TrafficLight.AMBER
-    action == HolderActionCode.EXIT_FAST -> TrafficLight.RED
-    else -> TrafficLight.GREEN
+    action == HolderActionCode.EXIT_ALERT -> TrafficLight.RED
+    action == HolderActionCode.HOLD -> TrafficLight.GREEN
+    else -> TrafficLight.AMBER
 }

@@ -250,20 +250,22 @@ object BourseMath {
         return grossPct - (ROUND_TRIP_COMMISSION_RATE * 100.0)
     }
 
+    /**
+     * Phase 2 fixed weights: Technical 0.30, Fundamental 0.25, Risk/Reward 0.20,
+     * Flow 0.15, Macro 0.10. News/rumors have NO score weight (veto/evidence only).
+     */
     fun calculateConfluenceScore(
         technical: Int,
-        fundamentalCodal: Int,
-        verifiedNews: Int,
-        macroCommodity: Int,
+        fundamental: Int,
+        riskReward: Int,
         orderbookFlow: Int,
-        riskReward: Int
+        macroCommodity: Int
     ): Int {
-        val weighted = 0.25 * technical +
-            0.25 * fundamentalCodal +
-            0.15 * verifiedNews +
-            0.10 * macroCommodity +
-            0.10 * orderbookFlow +
-            0.15 * riskReward
+        val weighted = 0.30 * technical +
+            0.25 * fundamental +
+            0.20 * riskReward +
+            0.15 * orderbookFlow +
+            0.10 * macroCommodity
         return weighted.roundToLong().toInt().coerceIn(0, 100)
     }
 
