@@ -1,0 +1,67 @@
++                CREATE TABLE market_history (
++                    ins_code TEXT, d_even INTEGER, open REAL, high REAL, low REAL,
++                    close REAL, volume REAL, adjusted INTEGER DEFAULT 0,
++                    PRIMARY KEY (ins_code, d_even));
++                CREATE TABLE instruments_cache (
++                    ins_code TEXT PRIMARY KEY, isin TEXT, ticker TEXT NOT NULL,
++                    ticker_norm TEXT NOT NULL, company_name TEXT NOT NULL,
++                    market_type TEXT NOT NULL, sector_name TEXT, sector_pe REAL,
++                    base_volume INTEGER, updated_at TEXT NOT NULL);
++                """
++            )
++            rng_intervals = [0.006 if (i % 17) < 10 else (-0.008 if (i % 17) < 13 else 0.0002) for i in range(1560)]
++
++            def jalali_date(i: int) -> int:
++                # YYYYMMDD with 30-day months, 12 months per year (rollover)
++                y, rest = 1400 + i // 360, i % 360
++                return y * 10000 + (rest // 30 + 1) * 100 + (rest % 30 + 1)
++
++            # symbol A: tradable pullback cycles; symbol B: downtrend (blocked)
++            price_a, price_b, idx_price = 10000.0, 20000.0, 100000.0
++            for i in range(1560):
++                d = jalali_date(i)
++                price_a *= 1.0 + rng_intervals[i]
++                price_b *= 0.9985
++                idx_price *= 1.0006
++                for code, price in (("A", price_a), ("B", price_b)):
++                    c = round(price, 2)
++                    wick = 0.0015 if code == "A" else 0.01
++                    conn.execute(
++                        "INSERT INTO market_history VALUES (?,?,?,?,?,?,?,0)",
++                        (code, d, c, round(c * (1 + wick), 2), round(c * (1 - wick), 2), c, 3_000_000.0),
++                    )
++                conn.execute(
++                    "INSERT INTO market_history VALUES (?,?,?,?,?,?,?,0)",
++                    (bt.INDEX_INS_CODE, d, idx_price, idx_price, idx_price, round(idx_price, 2), 1.0),
++                )
++            conn.execute(
++                "INSERT INTO instruments_cache VALUES ('A','','SYNA','syna','سنتی A','BOURSE',NULL,NULL,NULL,'2026-01-01T00:00:00Z')"
++            )
++            conn.execute(
++                "INSERT INTO instruments_cache VALUES ('B','','SYNB','synb','سنتی B','BOURSE',NULL,NULL,NULL,'2026-01-01T00:00:00Z')"
++            )
++            conn.commit()
++            conn.close()
++
++            out_dir = os.path.join(tmp, "results")
++            rc = bt.main(["--db", db_path, "--out", out_dir, "--windows", "3", "--baseline-samples", "20"])
++            self.assertEqual(rc, 0)
++            json_files = sorted(Path(out_dir).glob("*.json"))
++            md_files = sorted(Path(out_dir).glob("*.md"))
++            self.assertTrue(json_files and md_files)
++            payload = json.loads(json_files[-1].read_text(encoding="utf-8"))
++            self.assertIn("windows", payload)
++            self.assertIn("aggregate_test_metrics", payload)
++            self.assertIn("experimental_criteria", payload)
++            self.assertIn("aggregate_blockers", payload)
++            md = md_files[-1].read_text(encoding="utf-8")
++            self.assertIn("Walk-Forward", md)
++            self.assertIn("baseline", md)
++            self.assertIn("محدودیت‌های صادقانه", md)
++
++
++ if __name__ == "__main__":
++     unittest.main()
+--
+2.47.3
+
