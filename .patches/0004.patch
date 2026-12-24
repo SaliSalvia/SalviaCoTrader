@@ -1,0 +1,44 @@
+From 5ad08139a0eff4df011469fe89cfe7a6ffaf6bef Mon Sep 17 00:00:00 2001
+From: Z User <z@container>
+Date: Wed, 23 Dec 2026 15:03:29 +0000
+Subject: [PATCH 4/4] =?UTF-8?q?docs(phase3-3.5):=20README=20Phase=203=20st?=
+ =?UTF-8?q?atus=20=E2=80=94=20honest=20ledger,=20walk-forward=20backtest,?=
+ =?UTF-8?q?=20experimental=20label=20rules,=20deploy=20hardening?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ README.md | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/README.md b/README.md
+index a392682..d3c97aa 100644
+--- a/README.md
++++ b/README.md
+@@ -41,13 +41,21 @@
+ - متغیرهای محیطی اختیاری: `MIN_VALUE_RIAL` (پیش‌فرض ۵ میلیارد ریال) و `MAX_STOP_DIST_PCT` (پیش‌فرض ۸). پس از استقرار، یک بار اسکریپت `python3 backend/scripts/backfill_history.py` را اجرا کنید تا تاریخچهٔ شاخص کل برای EMA50 ساخته شود.
+ - نمونهٔ خروجی واقعی موتور کد روی دادهٔ ساختگی آزمایشی: `backend/tests/fixtures/phase2_signal_samples.json`.
+
++## فاز ۳ — کارنامهٔ صادقانه، بک‌تست Walk-Forward و استقرار تولیدی
++
++- **کارنامهٔ صادقانه (۳.۲):** جدول `recommendation_ledger` حالا `horizon`، `engine_version`، `target_hit(+date)`، `stop_hit(+date)` و `evaluated_at` را با مهاجرت idempotent ثبت می‌کند. job ارزیابی همهٔ رکوردهای ناتمام را (بدون LIMIT) از پایانی `market_history` می‌خواند، برخورد هدف/حد ضرر را از بیشترین/کمترین قیمت روزهای بعد با تاریخ اولین برخورد ثبت می‌کند و اجرای مجدد هیچ مقداری را خراب نمی‌کند. آمار `GET /api/v1/ledger/performance` تفکیک‌شده per action_code است: `BUY_CANDIDATE` هرگز با `WAIT`/`NO_DATA` مخلوط نمی‌شود (رفع باگ شمارهٔ ۲۰ فاز ۱).
++- **برچسب «آزمایشی» (۳.۳):** وضعیت برچسب از فیلد `experimental` پاسخ کارنامه گزارش می‌شود و به‌صورت پیش‌فرض روشن است (`LEDGER_EXPERIMENTAL_LABEL=true`). برداشتن آن فقط با تصمیم صریح مالک پروژه انجام می‌شود، پس از تأیید معیارهای گام ۳٫۳ روی دادهٔ test: حداقل ۱۰۰ معامله، expectancy خالص مثبت، profit factor ≥ ۱٫۳ و برتری نسبت به baseline تصادفی (بالای صدک ۹۰).
++- **بک‌تست Walk-Forward (۳.۱):** `backend/scripts/backtest.py` فقط با stdlib اجرا می‌شود (روی Termux هم می‌شود)، دیتابیس را فقط‌خواندنی باز می‌کند، پنجره‌های متوالی train ۳ سال / test ۱ سال می‌سازد و پارامترها را فقط روی train تنظیم می‌کند؛ همهٔ پیکربندی‌های تست‌شده (حتی ناموفق) در گزارش ثبت می‌شوند. اجرای واقع‌گرایانه: ورود با open روز بعد، روز ورود صف خرید ⇒ «انجام‌نشده» (شمارش جدا)، کارمزد رفت‌وبرگشت ۱٫۲۵٪ + slippage قابل تنظیم (پیش‌فرض ۰٫۵٪ هر سمت)، لمس هم‌زمان حد ضرر و هدف در یک کندل ⇒ حد ضرر (محافظه‌کارانه)، خروج افق با close آخرین روز. baseline تصادفی (≥۱۰۰ نمونه، همان نمادها و همان روزها) و مقایسه با شاخص کل گزارش می‌شود. خروجی JSON + Markdown با متریک‌های trades/hit rate/expectancy/profit factor/max drawdown و تفکیک per horizon و per blocker. اجرا: `python3 backend/scripts/backtest.py --db /path/to/bourse.db --out backtest_results/`.
++- **محدودیت صادقانهٔ بک‌تست:** وتوهای کدال/خبر/فاندامنتال از OHLCV قابل بازپخش نیستند؛ فقط زیرمجموعهٔ قیمت-حجم موتور بازپخش می‌شود و در گزارشِ هر اجرا مستند است. اجرای بک‌تست روی دادهٔ واقعی حداقل ۳ ساله (بعد از backfill کامل) باید روی دیتابیس خود شما انجام شود؛ خروجی واقعی همان لحظه ضمیمهٔ گزارش نهایی فاز ۳ است.
++- **استقرار تولیدی (۳.۴):** `bash make_deploy_zip.sh` بستهٔ `salvia-deploy.zip` (Dockerfile + .dockerignore + backend/، همراه sha256) می‌سازد. بودجهٔ دیسک: بک‌آپ gz فقط وقتی ارسال به بله ناموفق باشد به‌صورت محلی حداکثر ۳ نسخه نگه داشته می‌شود، لاگ‌ها چرخشی هستند (۵MB × ۳) و گزارش مصرف دیسک (`db_size_mb`، `backups_size_mb`، `local_backup_files`) هم در health endpoint و هم در تب «سلامت» اپ دیده می‌شود. تست پس از استقرار: `bash backend/scripts/smoke_test.sh https://api.yourdomain.ir TOKEN` (و `persist-mark`/`persist-check` برای تست ماندگاری بعد از restart). جزئیات در `DEPLOY_RUNFLARE.md`.
++
+ ## منبع داده و حالت آزمایشی
+
+ - در نسخه **release** برنامه فقط از سرور FastAPI می‌خواند؛ آدرس سرور (`API_BASE_URL`) و توکن (`API_TOKEN`) هنگام ساخت از GitHub Secrets داخل برنامه قرار می‌گیرند و به‌صورت هدر `Authorization: Bearer` ارسال می‌شوند.
+ - اگر سرور در دسترس نباشد، برنامه فقط پیام خطا (و دکمه تلاش مجدد) نشان می‌دهد؛ هیچ قیمت، پیشنهاد داغ، کارنامه یا پرتفوی شبیه‌سازی‌شده‌ای نمایش داده نمی‌شود.
+ - شبیه‌ساز آفلاین فقط در build های **debug** برای توسعه وجود دارد.
+ - سرور در حالت `ENVIRONMENT=production` بدون `API_ACCESS_TOKEN` بالا نمی‌آید.
+-- همه خروجی‌های تحلیلی فعلاً برچسب «آزمایشی» دارند؛ اعتبارسنجی آماری در فازهای بعدی انجام می‌شود.
++- همه خروجی‌های تحلیلی برچسب «آزمایشی» دارند. فاز ۳ ابزار اعتبارسنجی آماری (بک‌تست Walk-Forward + معیارهای گام ۳٫۳) را اضافه کرد؛ وضعیت برچسب در گزارش کارنامه قابل ردیابی است و برداشتن آن تصمیم مالک پروژه است.
+
+ ## معماری و فناوری‌ها
+
+--
+2.47.3
+
