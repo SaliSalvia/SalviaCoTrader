@@ -1,0 +1,350 @@
+ async def get_ledger_performance(
+     limit: int = Query(default=60, ge=5, le=200),
+@@ -40,6 +86,8 @@ async def get_ledger_performance(
+             ticker=str(r["ticker"]),
+             role=str(r["role"]),
+             action_code=str(r["action_code"]),
++            horizon=r.get("horizon"),
++            engine_version=r.get("engine_version"),
+             confluence_score=int(r["confluence_score"]),
+             price_at_rec_rial=int(r["price_at_rec_rial"]),
+             stop_loss_rial=r.get("stop_loss_rial"),
+@@ -48,32 +96,48 @@ async def get_ledger_performance(
+             eval_20d_return_pct=r.get("eval_20d_return_pct"),
+             eval_60d_return_pct=r.get("eval_60d_return_pct"),
+             benchmark_20d_pct=r.get("benchmark_20d_pct"),
++            target_hit=r.get("target_hit"),
++            target_hit_date=r.get("target_hit_date"),
++            stop_hit=r.get("stop_hit"),
++            stop_hit_date=r.get("stop_hit_date"),
++            evaluated_at=r.get("evaluated_at"),
+             created_at=str(r["created_at"]),
+         )
+         for r in rows
+     ]
+ 
+-    r5 = [float(r["eval_5d_return_pct"]) for r in all_rows if r.get("eval_5d_return_pct") is not None]
+-    r20 = [float(r["eval_20d_return_pct"]) for r in all_rows if r.get("eval_20d_return_pct") is not None]
+-    r60 = [float(r["eval_60d_return_pct"]) for r in all_rows if r.get("eval_60d_return_pct") is not None]
+-    bench20 = [float(r["benchmark_20d_pct"]) for r in all_rows if r.get("benchmark_20d_pct") is not None]
+-
+-    evaluated_rows = [
+-        r
+-        for r in all_rows
+-        if r.get("eval_5d_return_pct") is not None
+-        or r.get("eval_20d_return_pct") is not None
+-        or r.get("eval_60d_return_pct") is not None
++    # ---- per-action breakdown (every action_code present, ordered) ----
++    grouped: Dict[str, List[Dict]] = {}
++    for r in all_rows:
++        grouped.setdefault(str(r["action_code"]), []).append(r)
++    per_action = [
++        _action_stats(grouped[code])
++        for code in sorted(grouped, key=lambda c: (ACTION_ORDER.get(c, 99), c))
+    ]
++
++    # ---- top-level stats: BUY_CANDIDATE only (trades, not advice to wait) ----
++    buy_rows = grouped.get("BUY_CANDIDATE", [])
++    buy_evaluated = [r for r in buy_rows if _is_evaluated(r)]
++    r5 = [float(r["eval_5d_return_pct"]) for r in buy_evaluated if r.get("eval_5d_return_pct") is not None]
++    r20 = [float(r["eval_20d_return_pct"]) for r in buy_evaluated if r.get("eval_20d_return_pct") is not None]
++    r60 = [float(r["eval_60d_return_pct"]) for r in buy_evaluated if r.get("eval_60d_return_pct") is not None]
++    bench20 = [float(r["benchmark_20d_pct"]) for r in buy_evaluated if r.get("benchmark_20d_pct") is not None]
++
+     evaluated_source = r20 if r20 else r5
+     wins = sum(1 for v in evaluated_source if v > 0)
+     win_rate = round((wins / float(len(evaluated_source))) * 100.0, 1) if evaluated_source else 0.0
+     avg_20 = _avg(r20)
+     avg_bench = _avg(bench20)
+ 
++    settings = get_settings()
++    experimental = LedgerExperimentalStatusDto(
++        label_active=bool(settings.ledger_experimental_label),
++        live_buy_candidates_evaluated=len(buy_evaluated),
++    )
++
+     return LedgerPerformanceResponse(
+         total_recommendations=len(all_rows),
+-        evaluated_count=len(evaluated_rows),
++        evaluated_count=len([r for r in all_rows if _is_evaluated(r)]),
+         win_rate_pct=win_rate,
+         avg_5d_return_pct=_avg(r5),
+         avg_20d_return_pct=avg_20,
+@@ -83,5 +147,7 @@ async def get_ledger_performance(
+         median_60d_return_pct=_median(r60),
+         tedpix_20d_benchmark_pct=avg_bench,
+         alpha_vs_index_pct=round(avg_20 - avg_bench, 2) if r20 and bench20 else 0.0,
++        per_action=per_action,
++        experimental=experimental,
+         records=records,
+     )
+diff --git a/backend/app/schemas.py b/backend/app/schemas.py
+index 41d1993..8bb627f 100644
+--- a/backend/app/schemas.py
++++ b/backend/app/schemas.py
+@@ -315,6 +315,8 @@ class LedgerRecordDto(BaseModel):
+     ticker: str
+     role: str
+     action_code: str
++    horizon: Optional[str] = None
++    engine_version: Optional[str] = None
+     confluence_score: int
+     price_at_rec_rial: int
+     stop_loss_rial: Optional[int] = None
+@@ -323,9 +325,43 @@ class LedgerRecordDto(BaseModel):
+     eval_20d_return_pct: Optional[float] = None
+     eval_60d_return_pct: Optional[float] = None
+     benchmark_20d_pct: Optional[float] = None
++    target_hit: Optional[int] = None
++    target_hit_date: Optional[int] = None
++    stop_hit: Optional[int] = None
++    stop_hit_date: Optional[int] = None
++    evaluated_at: Optional[str] = None
+     created_at: str
+ 
+ 
++class LedgerActionPerformanceDto(BaseModel):
++    """Honest per-action statistics: BUY_CANDIDATE is never blended with WAIT/NO_DATA."""
++
++    action_code: str
++    total_count: int
++    evaluated_count: int
++    win_rate_pct: float
++    avg_5d_return_pct: float
++    avg_20d_return_pct: float
++    avg_60d_return_pct: float
++    median_20d_return_pct: Optional[float] = None
++    target_hit_count: int = 0
++    stop_hit_count: int = 0
++
++
++class LedgerExperimentalStatusDto(BaseModel):
++    """3.3: the experimental label stays on until the owner decides otherwise;
++    the endpoint only reports the live-ledger evidence, never flips the label itself."""
++
++    label_active: bool
++    label_source: str = "LEDGER_EXPERIMENTAL_LABEL env (default: on)"
++    live_buy_candidates_evaluated: int = 0
++    note_fa: str = (
++        "برچسب «آزمایشی» تا تأیید معیارهای گام ۳٫۳ (حداقل ۱۰۰ معامله، expectancy مثبت، "
++        "profit factor ≥ ۱٫۳ و برتری معنادار نسبت به baseline تصادفی روی دادهٔ test) "
++        "و تصمیم صریح مالک پروژه روی کارنامه می‌ماند."
++    )
++
++
+ class LedgerPerformanceResponse(BaseModel):
+     total_recommendations: int
+     evaluated_count: int
+@@ -338,4 +374,8 @@ class LedgerPerformanceResponse(BaseModel):
+     median_60d_return_pct: float = 0.0
+     tedpix_20d_benchmark_pct: float
+     alpha_vs_index_pct: float
++    per_action: List[LedgerActionPerformanceDto] = Field(default_factory=list)
++    experimental: LedgerExperimentalStatusDto = Field(
++        default_factory=lambda: LedgerExperimentalStatusDto(label_active=True)
++    )
+     records: List[LedgerRecordDto] = Field(default_factory=list)
+diff --git a/backend/tests/test_phase3.py b/backend/tests/test_phase3.py
+new file mode 100644
+index 0000000..5003fe7
+--- /dev/null
++++ b/backend/tests/test_phase3.py
+@@ -0,0 +1,412 @@
++"""Phase 3 acceptance tests: honest ledger (3.2), walk-forward backtest (3.1),
++experimental-label criteria (3.3) and deploy packaging helpers (3.4).
++
++Everything here runs on fixtures with hand-computed numbers; no fabricated data.
++"""
++from __future__ import annotations
++
++import asyncio
++import json
++import os
++import sqlite3
++import sys
++import tempfile
++import unittest
++from datetime import datetime
++from pathlib import Path
++from zoneinfo import ZoneInfo
++
++BACKEND_DIR = Path(__file__).resolve().parents[1]
++if str(BACKEND_DIR) not in sys.path:
++    sys.path.insert(0, str(BACKEND_DIR))
++
++from app import db, utils  # noqa: E402
++
++INDEX_INS_CODE = "32097828799138957"
++
++
++def _reset_settings_env() -> None:
++    from app.config import get_settings
++
++    get_settings.cache_clear()
++
++
++class _TempDbMixin:
++    def _init_temp_db(self) -> None:
++        self.tmp_dir = tempfile.TemporaryDirectory()
++        self.db_path = os.path.join(self.tmp_dir.name, "phase3_test.db")
++        db.set_db_path_for_tests(self.db_path)
++
++    def _cleanup_temp_db(self) -> None:
++        self.tmp_dir.cleanup()
++
++
++# =====================================================================
++# 3.2 — Honest ledger: schema migration, horizon/engine_version, hits
++# =====================================================================
++class TestLedgerMigration(_TempDbMixin, unittest.TestCase):
++    def test_new_columns_exist_on_fresh_database(self) -> None:
++        self._init_temp_db()
++        try:
++            with db.db_conn() as conn:
++                cols = {row["name"] for row in conn.execute("PRAGMA table_info(recommendation_ledger)")}
++            for col in (
++                "horizon",
++                "engine_version",
++                "target_hit",
++                "target_hit_date",
++                "stop_hit",
++                "stop_hit_date",
++                "evaluated_at",
++            ):
++                self.assertIn(col, cols)
++        finally:
++            self._cleanup_temp_db()
++
++    def test_old_schema_upgraded_idempotently_without_losing_rows(self) -> None:
++        self._init_temp_db()
++        try:
++            old_schema = """
++            CREATE TABLE IF NOT EXISTS recommendation_ledger (
++                id TEXT PRIMARY KEY,
++                source_type TEXT NOT NULL,
++                ins_code TEXT NOT NULL,
++                ticker TEXT NOT NULL,
++                role TEXT NOT NULL,
++                action_code TEXT NOT NULL,
++                confluence_score INTEGER NOT NULL,
++                price_at_rec_rial INTEGER NOT NULL,
++                stop_loss_rial INTEGER,
++                target_rial INTEGER,
++                index_at_rec REAL,
++                eval_5d_return_pct REAL,
++                eval_20d_return_pct REAL,
++                eval_60d_return_pct REAL,
++                benchmark_20d_pct REAL,
++                created_at TEXT NOT NULL
++            );
++            """
++            conn = sqlite3.connect(self.db_path)
++            conn.executescript(old_schema)
++            conn.execute(
++                """
++                INSERT INTO recommendation_ledger (
++                    id, source_type, ins_code, ticker, role, action_code, confluence_score,
++                    price_at_rec_rial, stop_loss_rial, target_rial, created_at
++                ) VALUES ('legacy-1', 'ANALYSIS', '42', 'فولاد', 'BUYER', 'BUY_CANDIDATE', 80, 1000, 900, 1200, '2026-11-01T10:00:00Z')
++                """
++            )
++            conn.commit()
++            conn.close()
++
++            db.init_db()  # first run adds the Phase 3 columns
++            db.init_db()  # second run must be a no-op
++            with db.db_conn() as conn:
++                cols = {row["name"] for row in conn.execute("PRAGMA table_info(recommendation_ledger)")}
++                self.assertIn("target_hit", cols)
++                self.assertIn("horizon", cols)
++                row = conn.execute("SELECT * FROM recommendation_ledger WHERE id = 'legacy-1'").fetchone()
++            self.assertEqual(dict(row)["ticker"], "فولاد")  # legacy row survived
++            self.assertEqual(db.list_ledger_entries(limit=5)[0]["target_hit"], None)
++        finally:
++            self._cleanup_temp_db()
++
++
++class TestLedgerInsertHorizon(unittest.TestCase):
++    def test_insert_records_horizon_and_engine_version(self) -> None:
++        with tempfile.TemporaryDirectory() as tmp:
++            db.set_db_path_for_tests(os.path.join(tmp, "h.db"))
++            db.insert_ledger_entry(
++                {
++                    "id": "h-1",
++                    "source_type": "HOT_PICKS",
++                    "ins_code": "7",
++                    "ticker": "خودرو",
++                    "role": "BUYER",
++                    "action_code": "BUY_CANDIDATE",
++                    "horizon": "MEDIUM",
++                    "engine_version": "2.2.0",
++                    "confluence_score": 77,
++                    "price_at_rec_rial": 2000,
++                    "stop_loss_rial": 1850,
++                    "target_rial": 2400,
++                    "created_at": "2026-12-10T06:30:00Z",
++                }
++            )
++            entry = db.list_ledger_entries(limit=5)[0]
++            self.assertEqual(entry["horizon"], "MEDIUM")
++            self.assertEqual(entry["engine_version"], "2.2.0")
++            # old-style entry without horizon still inserts
++            db.insert_ledger_entry(
++                {
++                    "id": "h-2",
++                    "source_type": "ANALYSIS",
++                    "ins_code": "8",
++                    "ticker": "فملی",
++                    "role": "BUYER",
++                    "action_code": "WAIT",
++                    "confluence_score": 10,
++                    "price_at_rec_rial": 500,
++                    "created_at": "2026-12-11T06:30:00Z",
++                }
++            )
++            entry2 = [e for e in db.list_ledger_entries(limit=5) if e["id"] == "h-2"][0]
++            self.assertIsNone(entry2["horizon"])
++
++
++class TestLedgerEvaluateHits(_TempDbMixin, unittest.TestCase):
++    """_job_evaluate_ledger: returns from market_history closes + target/stop hits."""
++
++    def _run_job(self):
++        from app.main import _job_evaluate_ledger
++
++        asyncio.run(_job_evaluate_ledger(None))  # type: ignore[arg-type]
++
++    def setUp(self) -> None:
++        _reset_settings_env()
++        self._init_temp_db()
++
++    def tearDown(self) -> None:
++        self._cleanup_temp_db()
++
++    def test_target_and_stop_hits_recorded_with_first_crossing_date(self) -> None:
++        created_d = utils.jalali_date_int_for(datetime(2026, 12, 1, 10, 0, tzinfo=ZoneInfo("Asia/Tehran")))
++        db.insert_ledger_entry(
++            {
++                "id": "hit-1",
++                "source_type": "ANALYSIS",
++                "ins_code": "888",
++                "ticker": "فولاد",
++                "role": "BUYER",
++                "action_code": "BUY_CANDIDATE",
++                "horizon": "SHORT",
++                "engine_version": "2.2.0",
++                "confluence_score": 80,
++                "price_at_rec_rial": 10000,
++                "stop_loss_rial": 9000,
++                "target_rial": 12000,
++                "created_at": "2026-12-01T06:30:00Z",
++            }
++        )
++        # Day 2 high 12500 >= 12000 -> target hit on created_d + 2
++        # Day 3 low 8800 <= 9000 -> stop hit on created_d + 3 (later, still a recorded fact)
++        rows = [
++            {"date_int": created_d + 1, "open": 10000.0, "high": 11000.0, "low": 9800.0, "close": 10500.0, "volume": 100.0},
++            {"date_int": created_d + 2, "open": 10600.0, "high": 12500.0, "low": 10500.0, "close": 12400.0, "volume": 100.0},
++            {"date_int": created_d + 3, "open": 12000.0, "high": 12100.0, "low": 8800.0, "close": 9000.0, "volume": 100.0},
++        ]
++        db.upsert_market_history_rows("888", rows)
