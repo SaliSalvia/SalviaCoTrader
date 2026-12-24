@@ -1,0 +1,350 @@
++    period = 14
++    running: Optional[float] = None
++    count = 0
++    trs: List[float] = []
++    for i, bar in enumerate(bars):
++        if i == 0:
++            atr14.append(bar.close * 0.03)
++            continue
++        prev_close = bars[i - 1].close
++        tr = max(bar.high - bar.low, abs(bar.high - prev_close), abs(bar.low - prev_close))
++        trs.append(tr)
++        count = len(trs)
++        if count < period:
++            atr14.append(sum(trs) / count)
++        else:
++            if count == period:
++                running = sum(trs[:period]) / period
++            else:
++                running = (running * (period - 1) + tr) / period  # type: ignore[operator]
++            atr14.append(running)
++
++    medval20: List[float] = []
++    band20: List[float] = []
++    for t in range(len(bars)):
++        window = bars[max(0, t - 19) : t + 1]
++        values = [b.close * b.volume for b in window]
++        medval20.append(statistics.median(values) if len(window) == 20 else 0.0)
++        ranges = [b.high - b.low for b in window if b.high > b.low]
++        band20.append(statistics.mean(ranges) if ranges else 0.0)
++
++    hi_events: List[Tuple[int, float]] = []
++    lo_events: List[Tuple[int, float]] = []
++    swing_highs, swing_lows = technical.find_swing_pivots(bars, left=2, right=2)
++    for idx, price in swing_highs:
++        hi_events.append((idx + 2, price))
++    for idx, price in swing_lows:
++        lo_events.append((idx + 2, price))
++    hi_events.sort()
++    lo_events.sort()
++
++    return SymbolCache(
++        bars=bars,
++        ema20=ema20,
++        ema50=ema50,
++        atr14=atr14,
++        medval20=medval20,
++        band20=band20,
++        pivot_hi_events=hi_events,
++        pivot_lo_events=lo_events,
++    )
++
++
++class IndexRegime:
++    """Index (TEDPIX) above-EMA50 regime, cached per day (engine's two-condition rule)."""
++
++    def __init__(self, index_bars: List[CandleBar]) -> None:
++        self.by_date: Dict[int, bool] = {}
++        closes = [b.close for b in index_bars if b.close > 0]
++        dates = [b.date_int for b in index_bars]
++        if len(closes) >= 50:
++            ema50 = technical.ema_series(closes, 50)
++            for d, e, c in zip(dates, ema50, closes):
++                self.by_date[d] = c > e
++
++    def above_ema50(self, d: int) -> Optional[bool]:
++        return self.by_date.get(d)
++
++
++def replay_symbol_day(
++    cache: SymbolCache,
++    view: PivotView,
++    day_index: int,
++    horizon: str,
++    params: Dict[str, float],
++) -> Tuple[Optional[float], Optional[float], List[str]]:
++    """Replay the engine's OHLCV-computable filters at bars[day_index].
++
++    Returns (stop, target, blockers): stop/target are floats when the day passed
++    every filter; blockers lists every failed check otherwise.
++    """
++    if day_index + 1 < MIN_HISTORY_CANDLES:
++        return None, None, ["insufficient_history"]
++    price = cache.bars[day_index].close
++    blockers: List[str] = []
++
++    # liquidity: median traded value of the last 20 candles (engine Filter 3)
++    if cache.medval20[day_index] < MIN_VALUE_RIAL:
++        blockers.append("low_liquidity")
++
++    # trend alignment mirrors the engine's trend scoring requirement for BUYs
++    if not (price > cache.ema20[day_index] > cache.ema50[day_index]):
++        blockers.append("no_uptrend")
++
++    view.sync(day_index)  # pivots confirmed by bars i+1, i+2 only
++    target = view.nearest_high_above(price)
++    swing_low = view.nearest_low_below(price)
++    stop: Optional[float] = None
++    # Mirror the engine exactly: nearest_swing_* return int(round(price)) and
++    # evaluate_signal computes int(round(swing_low - 0.5 * atr_14)).
++    target = int(round(target)) if target is not None else None
++    if swing_low is not None:
++        swing_low = int(round(swing_low))
++    if target is None:
++        blockers.append("no_real_target")
++    if swing_low is None:
++        blockers.append("no_real_stop")
++    else:
++        candidate_stop = int(round(swing_low - 0.5 * cache.atr14[day_index]))
++        if candidate_stop <= 0 or candidate_stop >= price:
++            blockers.append("no_real_stop")
++        else:
++            stop = candidate_stop
++            stop_dist_pct = ((price - stop) / price) * 100.0
++            if stop_dist_pct > float(params["max_stop_dist_pct"]):
++                blockers.append("stop_too_far")
++
++    if target is not None and stop is not None:
++        rr_after = (target * (1.0 - SELL_COMMISSION_AND_TAX_RATE) - price * (1.0 + BUY_COMMISSION_RATE)) / (
++            price * (1.0 + BUY_COMMISSION_RATE) - stop
++        )
++        if rr_after < float(params["min_rr_after_fees"]):
++            blockers.append("rr_below_min")
++        # horizon compatibility: daily band approximated by mean 20-day range
++        # (the live engine uses the exchange pMin/pMax band, not stored historically)
++        band = cache.band20[day_index]
++        if band > 0:
++            max_days = HORIZON_MAX_DAYS[horizon]
++            if (target - price) > max_days * band:
++                blockers.append("target_beyond_horizon")
++            if (price - stop) > max_days * band:
++                blockers.append("stop_beyond_horizon")
++
++    if blockers:
++        return None, None, blockers
++    return float(stop), float(target), []
++
++def simulate_trade(
++    cache: SymbolCache,
++    day_index: int,
++    horizon: str,
++    stop: float,
++    target: float,
++    slippage: float,
++) -> Trade:
++    """Realistic fill simulation for a signal at bars[day_index]."""
++    bars = cache.bars
++    signal_bar = bars[day_index]
++    entry_idx = day_index + 1
++    not_executed = Trade(
++        symbol="",
++        ins_code="",
++        horizon=horizon,
++        signal_d=signal_bar.date_int,
++        entry_d=0,
++        entry_price=0.0,
++        stop=stop,
++        target=target,
++        exit_d=None,
++        exit_price=None,
++        outcome="not_executed",
++        net_return_pct=None,
++        gross_return_pct=None,
++        blocker="not_executed_limit_up",
++    )
++    if entry_idx >= len(bars):
++        t = not_executed
++        t.blocker = "not_executed_no_next_day"
++        return t
++    entry_bar = bars[entry_idx]
++    # Limit-up proxy (conservative): open == high means the day opened at its
++    # ceiling — a retail buy order is queued behind the صف خرید.
++    if entry_bar.open >= entry_bar.high > 0 and entry_bar.open >= entry_bar.close:
++        return not_executed
++    entry_price = entry_bar.open * (1.0 + slippage)
++
++    max_days = HORIZON_MAX_DAYS[horizon]
++    last_idx = min(entry_idx + max_days - 1, len(bars) - 1)
++
++    exit_price: Optional[float] = None
++    exit_d: Optional[int] = None
++    outcome = "horizon"
++    for i in range(entry_idx, last_idx + 1):
++        bar = bars[i]
++        hit_stop = bar.low <= stop
++        hit_target = bar.high >= target
++        if hit_stop and hit_target:
++            # conservative: same candle touches both -> stop fills first
++            outcome, exit_price, exit_d = "stop", stop, bar.date_int
++            break
++        if hit_stop:
++            outcome, exit_price, exit_d = "stop", stop, bar.date_int
++            break
++        if hit_target:
++            outcome, exit_price, exit_d = "target", target, bar.date_int
++            break
++    if exit_price is None:
++        bar = bars[last_idx]
++        exit_price, exit_d, outcome = bar.close, bar.date_int, "horizon"
++
++    sell_price = exit_price * (1.0 - slippage)
++    cost = entry_price * (1.0 + BUY_COMMISSION_RATE)
++    proceeds = sell_price * (1.0 - SELL_COMMISSION_AND_TAX_RATE)
++    net = (proceeds - cost) / cost * 100.0
++    gross = (exit_price - entry_bar.open) / entry_bar.open * 100.0
++    return Trade(
++        symbol="",
++        ins_code="",
++        horizon=horizon,
++        signal_d=signal_bar.date_int,
++        entry_d=entry_bar.date_int,
++        entry_price=round(entry_price, 2),
++        stop=stop,
++        target=target,
++        exit_d=exit_d,
++        exit_price=round(exit_price, 2),
++        outcome=outcome,
++        net_return_pct=round(net, 3),
++        gross_return_pct=round(gross, 3),
++    )
++
++
++def run_window(
++    caches: Dict[str, SymbolCache],
++    regime: IndexRegime,
++    names: Dict[str, str],
++    test_start: int,
++    test_end: int,
++    params: Dict[str, float],
++    horizons: Sequence[str] = ("SHORT", "MEDIUM"),
++) -> Tuple[List[Trade], Dict[str, int]]:
++    """Replay every symbol × day × horizon inside the test slice."""
++    trades: List[Trade] = []
++    blocked: Dict[str, int] = {}
++
++    def record_blocked(codes: Sequence[str]) -> None:
++        for code in codes:
++            blocked[code] = blocked.get(code, 0) + 1
++
++    for code, cache in caches.items():
++        view = PivotView(cache)
++        bars = cache.bars
++        for day_index in range(MIN_HISTORY_CANDLES - 1, len(bars) - 1):
++            bar = bars[day_index]
++            if not (test_start <= bar.date_int < test_end):
++                continue
++            if regime.above_ema50(bar.date_int) is False:
++                record_blocked(["defensive_regime"])
++                continue
++            for horizon in horizons:
++                stop, target, blockers = replay_symbol_day(cache, view, day_index, horizon, params)
++                if blockers:
++                    record_blocked(blockers)
++                    continue
++                trade = simulate_trade(cache, day_index, horizon, stop, target, SLIPPAGE)
++                trade.ins_code = code
++                trade.symbol = names.get(code, code)
++                trades.append(trade)
++    return trades, blocked
++
++
++# ---------------------------------------------------------------------------
++# Metrics
++# ---------------------------------------------------------------------------
++def trade_metrics(trades: List[Trade]) -> Dict[str, object]:
++    executed = [t for t in trades if t.outcome != "not_executed"]
++    returns = [float(t.net_return_pct) for t in executed if t.net_return_pct is not None]
++    wins = [r for r in returns if r > 0]
++    losses = [r for r in returns if r <= 0]
++    hit = sum(1 for t in executed if t.outcome == "target")
++    stopped = sum(1 for t in executed if t.outcome == "stop")
++    horizon_exits = sum(1 for t in executed if t.outcome == "horizon")
++
++    # max drawdown on the cumulative P&L sequence ordered by exit date
++    seq = sorted(
++        [(int(t.exit_d or t.signal_d), float(t.net_return_pct or 0.0)) for t in executed],
++    )
++    equity, peak, max_dd = 0.0, 0.0, 0.0
++    for _, r in seq:
++        equity += r
++        peak = max(peak, equity)
++        max_dd = max(max_dd, peak - equity)
++
++    profit_factor = (sum(wins) / abs(sum(losses))) if losses and sum(losses) != 0 else (float("inf") if wins else 0.0)
++    expectancy = statistics.mean(returns) if returns else 0.0
++    return {
++        "trades_total": len(trades),
++        "executed": len(executed),
++        "not_executed_limit_up": sum(1 for t in trades if t.blocker == "not_executed_limit_up"),
++        "not_executed_other": sum(1 for t in trades if t.outcome == "not_executed" and t.blocker != "not_executed_limit_up"),
++        "hit_target": hit,
++        "hit_stop": stopped,
++        "horizon_exits": horizon_exits,
++        "hit_rate_pct": round(hit / len(executed) * 100.0, 2) if executed else 0.0,
++        "avg_net_return_pct": round(expectancy, 3),
++        "expectancy_pct": round(expectancy, 3),
++        "median_net_return_pct": round(statistics.median(returns), 3) if returns else 0.0,
++        "profit_factor": (round(profit_factor, 3) if math.isfinite(profit_factor) else "inf"),
++        "max_drawdown_pct_points": round(max_dd, 3),
++        "sum_wins_pct": round(sum(wins), 3),
++        "sum_losses_pct": round(sum(losses), 3),
++    }
++
++
++def index_return_over(index_bars: List[CandleBar], start_d: int, end_d: int) -> Optional[float]:
++    closes = [(b.date_int, b.close) for b in index_bars if start_d <= b.date_int < end_d and b.close > 0]
++    if not closes:
++        return None
++    first, last = closes[0][1], closes[-1][1]
++    return round((last - first) / first * 100.0, 3)
++
++
++def random_baseline(
++    caches: Dict[str, SymbolCache],
++    names: Dict[str, str],
++    engine_trades: List[Trade],
++    test_start: int,
++    test_end: int,
++    n_samples: int,
++    params: Dict[str, float],
++    rng: random.Random,
++) -> List[Dict[str, object]]:
++    """Random entries on the SAME symbols and the SAME test-window days.
++
++    For every engine trade, the baseline picks a uniformly random day inside the
++    test window for the same symbol (with sufficient history at that day) and
++    applies the SAME stop/target construction and exit rules. Days are visited
++    in ascending order per sample so the PivotView stays forward-only.
++    """
++    samples: List[Dict[str, object]] = []
++    engine_by_symbol: Dict[str, int] = {}
++    for t in engine_trades:
++        if t.outcome != "not_executed":
++            engine_by_symbol[t.ins_code] = engine_by_symbol.get(t.ins_code, 0) + 1
++    if not engine_by_symbol:
++        return samples
++    for _ in range(n_samples):
++        trades: List[Trade] = []
++        for code, engine_count in engine_by_symbol.items():
++            cache = caches.get(code)
++            if cache is None:
++                continue
++            eligible = [
++                i
++                for i in range(MIN_HISTORY_CANDLES - 1, len(cache.bars) - 1)
++                if test_start <= cache.bars[i].date_int < test_end
++            ]
++            if not eligible:
++                continue
++            picked = sorted(rng.choice(eligible) for _ in range(engine_count))
++            view = PivotView(cache)
