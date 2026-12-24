@@ -1,0 +1,100 @@
+name: Assemble phases 2+3 integration branch
+
+# One-shot automation: applies the phase-3 payload (verified against the
+# author's integration branch by tree SHA) on top of main + phase 2
+# (origin/upgrade/phase3 = 984fd90), runs the backend test suite, and only
+# then force-pushes the assembled tree to upgrade/phase2-3 for the PR.
+# Payload parts are extracted straight from THIS branch's git objects into
+# /tmp — the worktree and index never see them, so the final branch contains
+# exactly the product tree, nothing else.
+#
+# NOTE: this file is staged at .assemble/ (regular path). Copy it to
+# .github/workflows/assemble-phase23.yml and push this branch to trigger it —
+# see .assemble/install_workflow.sh which does exactly that.
+
+on:
+  push:
+    branches: [automation/assemble-phase23]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  assemble:
+    name: Merge phase2 + apply phase3 payload + tests + push
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main (full history)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure identity
+        run: |
+          git config user.name "Salar Farzaneh"
+          git config user.email "salar.farzaneh420@gmail.com"
+
+      - name: Extract and verify payload patches (into /tmp only)
+        run: |
+          git fetch origin automation/assemble-phase23
+          mkdir -p /tmp/payload
+          git archive FETCH_HEAD .assemble | tar -x -C /tmp/payload
+          cat /tmp/payload/.assemble/p3.part00.b64 /tmp/payload/.assemble/p3.part01.b64 /tmp/payload/.assemble/p3.part02.b64 /tmp/payload/.assemble/p3.part03.b64 > /tmp/payload/phase3.b64
+          base64 -d /tmp/payload/phase3.b64 | xz -dc > /tmp/payload/phase3.diff
+          base64 -d /tmp/payload/.assemble/fixes.b64  | xz -dc > /tmp/payload/fixes.diff
+          base64 -d /tmp/payload/.assemble/readme.b64 | xz -dc > /tmp/payload/readme.diff
+          cd /tmp/payload
+          sha256sum -c - <<'SHA'
+          7948d9288b3c27ab588ecbaf83419458e6658c9e35f9277be750507f5cab6bc9  phase3.diff
+          9f68f7990f86a85d26074c696827537e5e1750b49334334ef39d4f20b656d566  fixes.diff
+          6472dd7976b4804c674f916103515408a1a8fc96809e884d4dacf64ae2d6f321  readme.diff
+          SHA
+
+      - name: Merge phase 2 (README stays the owner's main version)
+        run: |
+          git fetch origin upgrade/phase3
+          git merge --no-ff --no-commit FETCH_HEAD || true
+          git checkout --ours README.md
+          git add -A
+          git commit -m "Merge phase 2: deterministic signal engine, SignalContract, hard filters, two-condition regime"
+
+      - name: Apply phase 3 payload (honest ledger, walk-forward backtest, deploy hardening)
+        run: |
+          git apply /tmp/payload/phase3.diff
+          git add -A
+          git commit -m "Phase 3: honest ledger with horizon/engine_version/target-stop hits, walk-forward backtest, deploy hardening"
+
+      - name: Apply hotfix payload (package-relative STATIC_DIST_DIR + permission-safe is_dir)
+        run: |
+          git apply /tmp/payload/fixes.diff
+          git add -A
+          git commit -m "fix(static): package-relative STATIC_DIST_DIR default + permission-safe is_dir"
+
+      - name: Apply README phase-3 section
+        run: |
+          git apply /tmp/payload/readme.diff
+          git add -A
+          git commit -m "docs: add Phase 3 section to owner README (backtest, honest ledger, experimental label, deploy)"
+
+      - name: Verify assembled tree matches the verified integration tree
+        run: |
+          TREE=$(git rev-parse 'HEAD^{tree}')
+          EXPECTED="7714083aa74fdb776c6a3e50d3dd645ff4dda60d"
+          if [ "$TREE" != "$EXPECTED" ]; then
+            echo "::error::Assembled tree $TREE does not match expected $EXPECTED — refusing to push."
+            exit 1
+          fi
+          echo "Tree verified byte-identical: $TREE"
+
+      - name: Run backend test suite
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-warning -r backend/requirements.txt
+          ENABLE_SCHEDULER=false DB_PATH=/tmp/ci_assembly.db python3 -m unittest discover -s backend/tests -v
+
+      - name: Push assembled branch (upgrade/phase2-3)
+        run: |
+          git push origin HEAD:refs/heads/upgrade/phase2-3 --force
+          echo "Assembled and pushed upgrade/phase2-3 (tree $(git rev-parse 'HEAD^{tree}'))."
