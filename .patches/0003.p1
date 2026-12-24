@@ -1,0 +1,351 @@
+From 7520195bcb7816abd6189b6a249dcb6702d1263f Mon Sep 17 00:00:00 2001
+From: Z User <z@container>
+Date: Wed, 23 Dec 2026 15:01:18 +0000
+Subject: [PATCH 3/4] feat(phase3-3.4): Runflare production deploy hardening
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- make_deploy_zip.sh: salvia-deploy.zip (Dockerfile + .dockerignore +
+  backend/ at zip root, sha256sum, no .env/db/caches/tests) — verified by test
+- nightly backup disk budget: gz deleted after successful Bale send;
+  failed sends archive locally in BACKUP_DIR rotated to 3 newest files
+- rotating file log under LOG_DIR (5MB x 3) with stdout fallback
+- health endpoint disk report: db_size_mb, backups_size_mb,
+  local_backup_files (shown in the Android health tab too)
+- backend/scripts/smoke_test.sh: one-line post-deploy check (401, health,
+  server-side TSETMC/Codal reachability, per-action ledger, disk report)
+  plus persist-mark/persist-check for restart persistence
+- DEPLOY_RUNFLARE.md: zip-upload path, disk budget, smoke test steps,
+  panel-specific items flagged for owner confirmation (no panel access)
+---
+ .gitignore                                    |   5 +
+ DEPLOY_RUNFLARE.md                            |  39 ++++
+ .../com/example/data/model/BourseModels.kt    |   3 +
+ .../example/data/remote/BourseApiClient.kt    |   3 +
+ .../data/repository/BourseRepository.kt       |   3 +
+ .../ui/screens/LedgerAndHealthScreen.kt       |  14 +-
+ backend/.env.example                          |  11 ++
+ backend/app/config.py                         |   9 +
+ backend/app/db.py                             |  52 ++++
+ backend/app/main.py                           |  67 +++++-
+ backend/app/routers/health.py                 |  16 +-
+ backend/app/schemas.py                        |   3 +
+ backend/scripts/smoke_test.sh                 |  93 ++++
+ backend/tests/test_phase3.py                  | 171 +++++++++++
+ make_deploy_zip.sh                            |  58 ++++
+ 15 files changed, 534 insertions(+), 13 deletions(-)
+ create mode 100755 backend/scripts/smoke_test.sh
+ create mode 100755 make_deploy_zip.sh
+
+diff --git a/.gitignore b/.gitignore
+index c433521..6ade108 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -25,3 +25,8 @@ release-apks/
+ # Python bytecode
+ __pycache__/
+ *.py[cod]
++
++# Phase 3 deploy artifacts & backtest outputs (never commit)
++salvia-deploy.zip
++salvia-deploy.zip.sha256
++backend/scripts/backtest_results/
+diff --git a/DEPLOY_RUNFLARE.md b/DEPLOY_RUNFLARE.md
+index 520275f..66f0f1b 100644
+--- a/DEPLOY_RUNFLARE.md
++++ b/DEPLOY_RUNFLARE.md
+@@ -2,6 +2,8 @@
+
+ این پروژه طوری تنظیم شده که با **اتصال مستقیم مخزن گیت‌هاب به رانفلر** (بدون نیاز به دستور سرور یا تنظیم دستی Nginx) در کمتر از ۵ دقیقه بالا بیاید و با هر `git push` جدید به‌صورت خودکار به‌روز شود.
+
++> **وضعیت به‌روزرسانی فاز ۳ (۲۰۲۶-۱۲):** روش جایگزین آپلود «زیپ» اضافه شد (مرحله ۱-ب)، بودجهٔ دیسک (بک‌آپ چرخشی + لاگ چرخشی + گزارش مصرف دیسک در health) پیاده شد و اسکریپت تست پس از استقرار (smoke test) به مخزن اضافه شد. **مسیر دقیق آپلود زیپ، محل دیسک دائمی، پورت و SSL را حتماً با پنل فعلی Runflare خودتان تطبیق دهید** — ما به پنل دسترسی نداریم و مراحل زیر بر اساس آخرین وضعیت مستند نوشته شده‌اند؛ اگر چیزی فرق داشت، همان چیزی که پنل نشان می‌دهد ملاک است.
++
+ ---
+
+ ## مرحله ۱: ساخت سرویس در رانفلر
+@@ -13,6 +15,15 @@
+    - **تعداد Replica / Worker:** `1` (برای جلوگیری از تداخل نوشتن در SQLite و مصرف کم رم)
+    - **منابع پیشنهادی:** کوچک‌ترین پلن فعال (مصرف رم واقعی حدود `120–200 MB` است).
+
++### مرحله ۱-ب (جایگزین): آپلود زیپ از راه گیت‌هاب
++اگر اتصال مستقیم گیت‌هاب برایتان سخت است، در ترمکس یک خط بزنید تا بستهٔ استقرار ساخته شود:
++
++```bash
++bash make_deploy_zip.sh
++```
++
++خروجی: `salvia-deploy.zip` (در ریشه، شامل `Dockerfile`، `.dockerignore` و `backend/`) + فایل `salvia-deploy.zip.sha256`. هیچ `.env`، دیتابیس یا کشی داخل زیپ نیست. سپس زیپ را در پنل رانفلر (Drag & Drop / Upload) آپلود کنید و بعد از دانلود صحت آن را بگیرید: `sha256sum -c salvia-deploy.zip.sha256`.
++
+ ---
+
+ ## مرحله ۲: اتصال حافظه ماندگار (Persistent Volume) — مهم
+@@ -43,6 +54,12 @@ API_ACCESS_TOKEN=<یک رشته تصادفی بلند؛ همان مقدار را>
+ | `DOMESTIC_AI_BASE_URL` و `DOMESTIC_AI_API_KEY` | درگاه هوش مصنوعی ایرانی سازگار با OpenAI |
+ | `TAVILY_API_KEY` | جستجوی تکمیلی اخبار وقتی RSS پوشش ندهد |
+ | `BALE_BOT_TOKEN` و `BALE_CHAT_ID` | هشدار حد ضرر در ساعات بازار + بک‌آپ شبانه دیتابیس در بله |
++| `MIN_VALUE_RIAL` (پیش‌فرض `5000000000`) | حد نقدشوندگی نمادها |
++| `MAX_STOP_DIST_PCT` (پیش‌فرض `8`) | حداکثر فاصلهٔ حد ضرر |
++| `BACKUP_DIR` (پیش‌فرض `/data/backups`) | محل بک‌آپ‌های محلی چرخشی (وقتی ارسال بله ناموفق باشد) |
++| `LOCAL_BACKUP_MAX_FILES` (پیش‌فرض `3`) | حداکثر نسخهٔ محلی بک‌آپ |
++| `LOG_DIR` / `LOG_MAX_MB` / `LOG_BACKUP_COUNT` (پیش‌فرض `/data/logs` / `5` / `3`) | چرخش لاگ فایل |
++| `LEDGER_EXPERIMENTAL_LABEL` (پیش‌فرض `true`) | برچسب «آزمایشی» کارنامه؛ فقط با تصمیم صریح مالک خاموش کنید |
+
+ > **نکته مهم:** نسخه ۲.۲.۰ اپلیکیشن اندروید هدر `Authorization: Bearer <API_TOKEN>` را به همه درخواست‌ها (REST و SSE) اضافه می‌کند. `API_ACCESS_TOKEN` سرور و `API_TOKEN` بیلد اپ باید دقیقاً یکی باشند. اگر token خالی باشد، سرور production هنگام startup با خطای `API_ACCESS_TOKEN is required in production` متوقف می‌شود.
+
+@@ -57,6 +74,28 @@ API_ACCESS_TOKEN=<یک رشته تصادفی بلند؛ همان مقدار را>
+
+ ---
+
++## مرحله ۴-ب (فاز ۳): بودجهٔ دیسک و تست پس از استقرار
++**بودجهٔ دیسک (پلن ۲.۹GB):** هیچ کار دستی لازم نیست —
++- خبر‌های قدیمی‌تر از ۶۰ روز هر شب پاک می‌شوند (موجود از قبل).
++- بک‌آپ gz شبانه فقط وقتی ارسال به بله **ناموفق** باشد به‌صورت محلی نگه داشته می‌شود و فقط **۳ نسخهٔ آخر** در `BACKUP_DIR` (پیش‌فرض `/data/backups`) می‌ماند؛ بعد از ارسال موفق حذف می‌شود.
++- لاگ‌ها به‌صورت چرخشی در `LOG_DIR` (پیش‌فرض `/data/logs/app.log`، حداکثر `LOG_MAX_MB`=۵ مگابایت × `LOG_BACKUP_COUNT`=۳ فایل) نوشته می‌شوند.
++- مصرف واقعی دیسک هر لحظه در پاسخ health قابل دیدن است: `disk_free_gb`، `db_size_mb`، `backups_size_mb` و فهرست `local_backup_files` (همان اعداد در اپ اندروید ← تب «سلامت API و سرور» هم نمایش داده می‌شوند).
++
++**smoke test بعد از deploy — فقط این یک خط در ترمکس:**
++
++```bash
++bash backend/scripts/smoke_test.sh https://api.yourdomain.ir YOUR_API_ACCESS_TOKEN
++```
++
++چک می‌کند: 401 بدون توکن، health سبز، دسترسی واقعی TSETMC و کدال از خود سرور، گزارش دیسک، و پاسخ کارنامهٔ فاز ۳ (تفکیک per action + برچسب آزمایشی). برای تست **ماندگاری داده بعد از restart**:
++
++```bash
++bash backend/scripts/smoke_test.sh https://api.yourdomain.ir YOUR_TOKEN persist-mark   # سپس سرویس را از پنل ری‌استارت کنید
++bash backend/scripts/smoke_test.sh https://api.yourdomain.ir YOUR_TOKEN persist-check
++```
++
++---
++
+ ## مرحله ۵: ساخت و نصب اپلیکیشن اندروید
+ 1. در GitHub ریپو → Settings → Secrets and variables → Actions این ۵ Secret را ثبت کنید: `KEYSTORE_BASE64`، `STORE_PASSWORD`، `KEY_PASSWORD` (alias=`upload`)، `API_BASE_URL` (مثل `https://api.yourdomain.ir`) و `API_TOKEN` (همان `API_ACCESS_TOKEN` سرور). اگر keystore ندارید، یک‌بار با `keytool -genkeypair -keystore upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000` بسازید، از آن پشتیبان بگیرید و با `base64 -w0 upload-key.jks` مقدار `KEYSTORE_BASE64` را بسازید.
+ 2. ورک‌فلوی «Build Installable Android APK» را اجرا کنید (یا tag `v*` بزنید). APK امضاشدهٔ release از بخش Artifacts قابل دانلود است و چون همیشه با همان keystore امضا می‌شود، روی نسخه قبلی نصب می‌شود و پرتفوی سرور دست‌نخورده می‌ماند.
+diff --git a/app/src/main/java/com/example/data/model/BourseModels.kt b/app/src/main/java/com/example/data/model/BourseModels.kt
+index a3b2866..b810fd0 100644
+--- a/app/src/main/java/com/example/data/model/BourseModels.kt
++++ b/app/src/main/java/com/example/data/model/BourseModels.kt
+@@ -440,5 +440,8 @@ data class SystemHealthSnapshot(
+     val providers: List<ProviderHealthItem>,
+     val stopLossMessageFa: String? = null,
+     val stopLossUncoveredCount: Int = 0,
++    val dbSizeMb: Double = 0.0,
++    val backupsSizeMb: Double = 0.0,
++    val localBackupCount: Int = 0,
+     val dataNoteFa: String? = null
+ )
+diff --git a/app/src/main/java/com/example/data/remote/BourseApiClient.kt b/app/src/main/java/com/example/data/remote/BourseApiClient.kt
+index d696c52..d01950c 100644
+--- a/app/src/main/java/com/example/data/remote/BourseApiClient.kt
++++ b/app/src/main/java/com/example/data/remote/BourseApiClient.kt
+@@ -69,6 +69,9 @@ data class StopLossHealthDto(
+ data class SystemHealthDto(
+     @Json(name = "status") val status: String = "ok",
+     @Json(name = "disk_free_gb") val diskFreeGb: Double = 0.0,
++    @Json(name = "db_size_mb") val dbSizeMb: Double = 0.0,
++    @Json(name = "backups_size_mb") val backupsSizeMb: Double = 0.0,
++    @Json(name = "local_backup_files") val localBackupFiles: List<String> = emptyList(),
+     @Json(name = "providers") val providers: List<HealthProviderDto> = emptyList(),
+     @Json(name = "stop_loss") val stopLoss: StopLossHealthDto? = null,
+     @Json(name = "checked_at_utc") val checkedAtUtc: String = ""
+diff --git a/app/src/main/java/com/example/data/repository/BourseRepository.kt b/app/src/main/java/com/example/data/repository/BourseRepository.kt
+index a36dfbb..ed48acb 100644
+--- a/app/src/main/java/com/example/data/repository/BourseRepository.kt
++++ b/app/src/main/java/com/example/data/repository/BourseRepository.kt
+@@ -229,6 +229,9 @@ class BourseRepository(
+                     providers = mappedProviders,
+                     stopLossMessageFa = body.stopLoss?.messageFa,
+                     stopLossUncoveredCount = body.stopLoss?.uncoveredLots ?: 0,
++                    dbSizeMb = body.dbSizeMb,
++                    backupsSizeMb = body.backupsSizeMb,
++                    localBackupCount = body.localBackupFiles.size,
+                     dataNoteFa = "منبع: سرور FastAPI (${settings.serverBaseUrl})"
+                 )
+             } else if (response.code() == 401 || response.code() == 403) {
+diff --git a/app/src/main/java/com/example/ui/screens/LedgerAndHealthScreen.kt b/app/src/main/java/com/example/ui/screens/LedgerAndHealthScreen.kt
+index 42a2dae..865af1d 100644
+--- a/app/src/main/java/com/example/ui/screens/LedgerAndHealthScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/LedgerAndHealthScreen.kt
+@@ -648,14 +648,24 @@ fun LedgerAndHealthScreen(
+                         )
+                         Text(
+                             text = if (health.diskFreeGb > 0.0) {
+-                                "فضای آزاد دیسک کانتینر (SQLite WAL): ${PersianNormalizer.toPersianDigits(String.format("%.2f", health.diskFreeGb))} گیگابایت"
++                                "فضای آزاد دیسک: ${PersianNormalizer.toPersianDigits(String.format("%.2f", health.diskFreeGb))} گیگابایت"
+                             } else {
+-                                "فضای آزاد دیسک کانتینر: نامشخص"
++                                "فضای آزاد دیسک: نامشخص"
+                             },
+                             style = MaterialTheme.typography.labelMedium,
+                             color = EmeraldAccent
+                         )
+                     }
++                    if (health.dbSizeMb > 0.0 || health.backupsSizeMb > 0.0) {
++                        Spacer(modifier = Modifier.height(4.dp))
++                        Text(
++                            text = "گزارش مصرف دیسک (فاز ۳): پایگاه داده ${PersianNormalizer.toPersianDigits(String.format("%.1f", health.dbSizeMb))} مگابایت" +
++                                " • پشتیبان‌های محلی ${PersianNormalizer.toPersianDigits(String.format("%.1f", health.backupsSizeMb))} مگابایت" +
++                                " (${PersianNormalizer.toPersianDigits(health.localBackupCount.toString())} فایل، حداکثر ۳)",
++                            style = MaterialTheme.typography.labelSmall,
++                            color = TextSecondary
++                        )
++                    }
+                 }
+             }
+
+diff --git a/backend/.env.example b/backend/.env.example
+index 779335f..af3abc6 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -61,3 +61,14 @@ CODAL_CACHE_TTL_SEC=1800
+ ANALYSIS_CACHE_TTL_SEC=14400
+ COMMODITY_CACHE_TTL_SEC=1800
+ HTTP_TIMEOUT_SEC=8.0
++
++# ---- Phase 3 (honest ledger, disk budget, experimental label) ----
++# Experimental label on the ledger stays ON until the owner explicitly turns it off.
++LEDGER_EXPERIMENTAL_LABEL=true
++# Rotated local backups: only kept when the nightly Bale upload FAILS (max 3 files).
++BACKUP_DIR=/data/backups
++LOCAL_BACKUP_MAX_FILES=3
++# Rotating app log files inside the container.
++LOG_DIR=/data/logs
++LOG_MAX_MB=5
++LOG_BACKUP_COUNT=3
+diff --git a/backend/app/config.py b/backend/app/config.py
+index 064d227..a5e0d34 100644
+--- a/backend/app/config.py
++++ b/backend/app/config.py
+@@ -92,6 +92,15 @@ class Settings:
+         in ("1", "true", "yes", "on")
+     )
+
++    # Phase 3 disk budget (Runflare 2.9 GB): rotated local backups and logs.
++    # Nightly gz backups are kept locally ONLY when the Bale send fails (max 3);
++    # logs rotate via RotatingFileHandler inside the container.
++    backup_dir: str = field(default_factory=lambda: os.getenv("BACKUP_DIR", "/data/backups"))
++    local_backup_max_files: int = field(default_factory=lambda: _env_int("LOCAL_BACKUP_MAX_FILES", 3))
++    log_dir: str = field(default_factory=lambda: os.getenv("LOG_DIR", "/data/logs"))
++    log_max_mb: int = field(default_factory=lambda: _env_int("LOG_MAX_MB", 5))
++    log_backup_count: int = field(default_factory=lambda: _env_int("LOG_BACKUP_COUNT", 3))
++
+     # Tehran market calendar (all configurable; verify official exchange hours before deploy)
+     tehran_tz: str = field(default_factory=lambda: os.getenv("TEHRAN_TZ", "Asia/Tehran"))
+     market_open_time: str = field(default_factory=lambda: os.getenv("MARKET_OPEN_TIME", "09:00"))
+diff --git a/backend/app/db.py b/backend/app/db.py
+index 66bc9a0..e3a0511 100644
+--- a/backend/app/db.py
++++ b/backend/app/db.py
+@@ -962,3 +962,55 @@ def create_compressed_backup() -> str:
+     except OSError:
+         pass
+     return str(gz_path)
++
++
++def archive_local_backup(gz_path: str, backup_dir: str, max_files: int = 3) -> Optional[str]:
++    """Keep a failed-send backup locally, rotated to the newest `max_files` files.
++
++    Returns the archived path (or None on failure). Called only when the Bale
++    upload did NOT succeed, so the disk budget stays bounded (Runflare 2.9 GB).
++    """
++    try:
++        target_dir = Path(backup_dir)
++        target_dir.mkdir(parents=True, exist_ok=True)
++        target = target_dir / Path(gz_path).name
++        shutil.move(gz_path, str(target))
++        backups = sorted(target_dir.glob("bourse_backup_*.db.gz"))
++        for old in backups[:-max_files] if max_files > 0 else backups:
++            try:
++                os.remove(str(old))
++            except OSError:
++                pass
++        return str(target)
++    except OSError:
++        return None
++
++
++def list_local_backups(backup_dir: str) -> List[Dict[str, Any]]:
++    """Inventory of rotated local backup files (name, size_mb) — newest first."""
++    try:
++        files = sorted(Path(backup_dir).glob("bourse_backup_*.db.gz"), reverse=True)
++        return [
++            {"name": f.name, "size_mb": round(f.stat().st_size / (1024 * 1024), 2)}
++            for f in files
++        ]
++    except OSError:
++        return []
++
++
++def get_db_file_size_mb() -> float:
++    try:
++        return round(os.path.getsize(get_db_path()) / (1024 * 1024), 2)
++    except OSError:
++        return 0.0
++
++
++def get_dir_size_mb(dir_path: str) -> float:
++    try:
++        total = 0
++        for path in Path(dir_path).rglob("*"):
++            if path.is_file():
++                total += path.stat().st_size
++        return round(total / (1024 * 1024), 2)
++    except OSError:
++        return 0.0
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 19d7c7b..49a62ce 100644
+--- a/backend/app/main.py
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -32,6 +32,7 @@ from .adapters.news import NewsAdapter
+ from .adapters.tsetmc import CandleBar, TsetmcAdapter
+ from .config import get_settings
+ from .db import (
++    archive_local_backup,
+     create_compressed_backup,
+     delete_all_analysis_cache,
+     get_close_on_or_before,
+@@ -364,7 +365,12 @@ async def _job_portfolio_stop_loss_check(app: FastAPI) -> None:
+
+
+ async def _job_nightly_maintenance(app: FastAPI) -> None:
+-    """23:30 Tehran — purge old news/cache and ship compressed SQLite WAL backup to Bale."""
++    """23:30 Tehran — purge old news/cache and ship compressed SQLite WAL backup to Bale.
++
++    Disk budget (Runflare 2.9 GB): the gz backup is deleted after a SUCCESSFUL
++    Bale upload; only failed sends keep a local copy, rotated to the newest
++    LOCAL_BACKUP_MAX_FILES (default 3) inside BACKUP_DIR.
++    """
+     settings = get_settings()
+     try:
+         removed = purge_old_news_and_cache(settings.news_retention_days)
+@@ -373,22 +379,61 @@ async def _job_nightly_maintenance(app: FastAPI) -> None:
+         logger.warning("Cleanup job error: %s", exc)
+
+     bale: BaleAdapter = app.state.bale
++    gz_path = ""
++    try:
++        gz_path = create_compressed_backup()
++    except Exception as exc:
++        logger.warning("Nightly backup creation error: %s", exc)
++    if not gz_path:
++        return
++
++    if bale.is_configured():
+-        gz_path = ""
++        sent_ok = False
+         try:
+-            gz_path = create_compressed_backup()
+             await bale.send_backup_file(
+                 gz_path,
+                 caption=f"پشتیبان شبانه پایگاه داده تحلیلگر شخصی ({utc_now().strftime('%Y-%m-%d %H:%M UTC')})",
+             )
++            sent_ok = True
+         except Exception as exc:
+-            logger.warning("Nightly backup job error: %s", exc)
+-        finally:
+-            if gz_path and os.path.exists(gz_path):
+-                try:
+-                    os.remove(gz_path)
+-                except OSError:
