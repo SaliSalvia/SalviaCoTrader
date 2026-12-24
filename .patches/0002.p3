@@ -1,0 +1,350 @@
++            for day_index in picked:
++                stop, target, blockers = replay_symbol_day(cache, view, day_index, "SHORT", params)
++                if blockers:
++                    # random day without a valid setup under the SAME rules —
++                    # honestly skipped, never replaced with a fabricated trade
++                    continue
++                trade = simulate_trade(cache, day_index, "SHORT", stop, target, SLIPPAGE)
++                trade.ins_code = code
++                trade.symbol = names.get(code, code)
++                trades.append(trade)
++        samples.append(trade_metrics(trades))
++    return samples
++
++
++def baseline_stats(samples: List[Dict[str, object]]) -> Dict[str, object]:
++    if not samples:
++        return {"n_samples": 0}
++    exps = sorted(float(s["expectancy_pct"]) for s in samples)
++
++
++    def pct(p: float) -> float:
++        if not exps:
++            return 0.0
++        k = (len(exps) - 1) * p
++        f = math.floor(k)
++        c = math.ceil(k)
++        if f == c:
++            return round(exps[int(k)], 3)
++        return round(exps[f] * (c - k) + exps[c] * (k - f), 3)
++
++
++    return {
++        "n_samples": len(samples),
++        "expectancy_mean": round(statistics.mean(exps), 3) if exps else 0.0,
++        "expectancy_p10": pct(0.10),
++        "expectancy_p50": pct(0.50),
++        "expectancy_p90": pct(0.90),
++    }
++
++
++# ---------------------------------------------------------------------------
++# 3.3 experimental-label criteria on TEST data
++# ---------------------------------------------------------------------------
++def evaluate_experimental_criteria(
++    engine_metrics: Dict[str, object],
++    baseline: Dict[str, object],
++) -> Dict[str, object]:
++    pf = engine_metrics.get("profit_factor")
++    pf_ok = isinstance(pf, (int, float)) and float(pf) >= 1.3
++    expectancy = float(engine_metrics.get("expectancy_pct") or 0.0)
++    p90 = float(baseline.get("expectancy_p90") or 0.0) if baseline.get("n_samples") else None
++    criteria = {
++        "min_100_trades": {
++            "required": 100,
++            "actual": engine_metrics.get("executed", 0),
++            "pass": int(engine_metrics.get("executed", 0)) >= 100,
++        },
++        "expectancy_positive_net": {
++            "required": "> 0",
++            "actual": expectancy,
++            "pass": expectancy > 0.0,
++        },
++        "profit_factor_ge_1_3": {
++            "required": ">= 1.3",
++            "actual": pf,
++            "pass": bool(pf_ok),
++        },
++        "beats_random_baseline_p90": {
++            "required": "engine expectancy > baseline p90",
++            "actual": {"engine_expectancy": expectancy, "baseline_p90": p90},
++            "pass": (p90 is not None and expectancy > p90),
++        },
++    }
++    all_pass = all(c["pass"] for c in criteria.values())
++    return {
++        "criteria": criteria,
++        "all_pass_on_test": all_pass,
++        "decision_note_fa": (
++            "برداشتن برچسب «آزمایشی» تصمیم مالک پروژه است؛ این ارزیابی فقط اعداد را گزارش می‌کند. "
++            "اگر معیاری رد شود، برچسب می‌ماند و نتیجهٔ واقعی همان‌طور که هست نمایش داده می‌شود."
++        ),
++    }
++
++
++# ---------------------------------------------------------------------------
++# Reporting
++# ---------------------------------------------------------------------------
++def md_report(payload: Dict[str, object]) -> str:
++    lines: List[str] = []
++    cfg = payload["config"]
++    lines.append("# گزارش بک‌تست Walk-Forward — موتور سیگنال SalviaCoTrader")
++    lines.append("")
++    lines.append(f"- تاریخ اجرا (UTC): `{payload['generated_at_utc']}`")
++    lines.append(f"- دیتابیس (فقط‌خواندنی): `{cfg['db_path']}`")
++    lines.append(f"- seed تصادفی: `{cfg['seed']}` | slippage هر سمت: `{cfg['slippage_pct']}%` | کارمزد رفت‌وبرگشت: ۱٫۲۵٪")
++    lines.append(f"- نمادها با سابقهٔ ≥۱۲۰ کندل: `{payload['universe']['symbols']}` | کندل شاخص: `{payload['universe']['index_candles']}`")
++    lines.append(f"- بازهٔ داده: `{payload['universe']['min_d']}` تا `{payload['universe']['max_d']}`")
++    lines.append("")
++    lines.append("## پنجره‌های Walk-Forward (تنظیم فقط روی train؛ test دست‌نخورده)")
++    lines.append("")
++    lines.append("| # | train | test | پارامتر منتخب | منبع پارامتر | معاملات | نرخ موفقیت | expectancy | profit factor |")
++    lines.append("|---|---|---|---|---|---|---|---|---|")
++    for w in payload["windows"]:
++        m = w["test_metrics"]
++        source_fa = "تنظیم‌شده روی train" if w.get("params_source") == "tuned_on_train" else (
++            "پیش‌فرض موتور (هیچ پیکربندی روی train واجد شرایط نشد)"
++        )
++        lines.append(
++            f"| {w['index']} | {w['train_start']}–{w['train_end']} | {w['test_start']}–{w['test_end']} "
++            f"| stop≤{w['chosen_params']['max_stop_dist_pct']}% / RR≥{w['chosen_params']['min_rr_after_fees']} "
++            f"| {source_fa} "
++            f"| {m['executed']} | {m['hit_rate_pct']}% | {m['expectancy_pct']}% | {m['profit_factor']} |"
++        )
++    lines.append("")
++    agg = payload["aggregate_test_metrics"]
++    lines.append("## مجموع پنجره‌های test (خالص پس از کارمزد و slippage)")
++    lines.append("")
++    for key in (
++        "trades_total",
++        "executed",
++        "not_executed_limit_up",
++        "hit_target",
++        "hit_stop",
++        "horizon_exits",
++        "hit_rate_pct",
++        "expectancy_pct",
++        "median_net_return_pct",
++        "profit_factor",
++        "max_drawdown_pct_points",
++    ):
++        label = {
++            "trades_total": "کل سیگنال‌ها",
++            "executed": "معاملات انجام‌شده",
++            "not_executed_limit_up": "انجام‌نشده (صف خرید روز ورود)",
++            "hit_target": "خوردن هدف",
++            "hit_stop": "خوردن حد ضرر",
++            "horizon_exits": "خروج در پایان افق",
++            "hit_rate_pct": "نرخ موفقیت (هدف) ٪",
++            "expectancy_pct": "expectancy خالص ٪",
++            "median_net_return_pct": "میانه بازده خالص ٪",
++            "profit_factor": "profit factor",
++            "max_drawdown_pct_points": "حداکثر افت سرمایه (نقاط درصد)",
++        }[key]
++        lines.append(f"- {label}: `{agg[key]}`")
++    lines.append("")
++    lines.append("### تفکیک per horizon")
++    lines.append("")
++    lines.append("| افق | معاملات | نرخ موفقیت | expectancy |")
++    lines.append("|---|---|---|---|")
++    for h, m in payload["per_horizon"].items():
++        lines.append(f"| {h} | {m['executed']} | {m['hit_rate_pct']}% | {m['expectancy_pct']}% |")
++    lines.append("")
++    lines.append("### دلایل رد شدن (blockers)")
++    lines.append("")
++    for code, count in sorted(payload["aggregate_blockers"].items(), key=lambda kv: -kv[1]):
++        fa = BLOCKER_LABELS_FA.get(code, code)
++        lines.append(f"- {fa} (`{code}`): {count}")
++    lines.append("")
++    lines.append("## مقایسه با شاخص کل (TEDPIX)")
++    lines.append("")
++    for w in payload["windows"]:
++        lines.append(
++            f"- پنجرهٔ test {w['test_start']}–{w['test_end']}: بازده شاخص `{w['index_test_return_pct']}%` "
++            f"در برابر expectancy موتور `{w['test_metrics']['expectancy_pct']}%`"
++        )
++    lines.append("")
++    b = payload["baseline"]
++    lines.append("## مقایسه با baseline تصادفی (ورود تصادفی، همان نمادها و همان روزها)")
++    lines.append("")
++    if int(b.get("n_samples", 0)) > 0:
++        lines.append(f"- تعداد نمونه‌ها: `{b['n_samples']}` (حداقل الزامی: ۱۰۰)")
++        lines.append(f"- میانگین expectancy تصادفی: `{b['expectancy_mean']}%`")
++        lines.append(f"- صدک ۱۰: `{b['expectancy_p10']}%` | صدک ۵۰: `{b['expectancy_p50']}%` | صدک ۹۰: `{b['expectancy_p90']}%`")
++    else:
++        lines.append("- هیچ نمونهٔ تصادفی تولید نشد (معاملهٔ انجام‌شده‌ای برای نمونه‌گیری وجود ندارد).")
++    lines.append("")
++    lines.append("## همهٔ پیکربندی‌های تست‌شده (قانون عدم تقلب آماری — شامل ناموفق‌ها)")
++    lines.append("")
++    lines.append("| پنجره | پارامتر | train expectancy | تعداد معاملات train | انتخاب شد؟ |")
++    lines.append("|---|---|---|---|---|")
++    for w in payload["windows"]:
++        for c in w["tested_configs"]:
++            lines.append(
++                f"| {w['index']} | stop≤{c['max_stop_dist_pct']}% / RR≥{c['min_rr_after_fees']} "
++                f"| {c['train_expectancy_pct']}% | {c['train_trades']} | {'بله' if c['chosen'] else 'خیر'} |"
++            )
++    lines.append("")
++    exp = payload["experimental_criteria"]
++    lines.append("## ارزیابی معیارهای گام ۳٫۳ (روی دادهٔ test)")
++    lines.append("")
++    for name, c in exp["criteria"].items():
++        status = "✅ تأیید" if c["pass"] else "❌ رد"
++        lines.append(f"- {name}: {status} (مقدار: `{c['actual']}`، الزام: `{c['required']}`)")
++    lines.append("")
++    verdict = "همه معیارها تأیید شد" if exp["all_pass_on_test"] else "حداقل یک معیار رد شد — برچسب «آزمایشی» می‌ماند"
++    lines.append(f"- **نتیجه:** {verdict}")
++    lines.append(f"- {exp['decision_note_fa']}")
++    lines.append("")
++    lines.append("## محدودیت‌های صادقانه")
++    lines.append("")
++    lines.append("- وتوهای کدال/فاندامنتال/خبر/جریان حقیقی-حقوقی و وضعیت زندهٔ صف در بک‌تست قابل بازپخش نیستند؛ فقط زیرمجموعهٔ قیمت-حجم موتور بازپخش می‌شود.")
++    lines.append("- باند روزانه (pMin/pMax) در تاریخچه ذخیره نمی‌شود؛ برای سازگاری افق، میانگین دامنهٔ ۲۰ روز اخیر به‌عنوان تقریب استفاده شد.")
++    lines.append("- نمادهایی که هرگز در دیتابیس backfill نشده‌اند نمی‌توانند در universe باشند (سوگیری بقای باقی‌مانده — مستند، نه پنهان).")
++    lines.append("- صف خرید روز ورود با تقریب «open == high» شناسایی می‌شود (محافظه‌کارانه: هر روز ورودی که با سقف باز شود انجام‌نشده ثبت می‌شود).")
++    lines.append("- slippage به‌صورت نامساعد در هر دو سمت ورود و خروج اعمال می‌شود.")
++    lines.append("")
++    return "\n".join(lines)
++
++
++# ---------------------------------------------------------------------------
++# Main
++# ---------------------------------------------------------------------------
++SLIPPAGE = 0.005  # overwritten by CLI
++
++
++def main(argv: Optional[Sequence[str]] = None) -> int:
++    global SLIPPAGE
++    parser = argparse.ArgumentParser(description="Walk-forward backtest (stdlib only, read-only DB)")
++    parser.add_argument("--db", required=True, help="path to a (copy of the) bourse.db — opened read-only")
++    parser.add_argument("--out", default="backtest_results", help="output directory (default: backtest_results/)")
++    parser.add_argument("--windows", type=int, default=MIN_WINDOWS, help="minimum walk-forward windows (default 3)")
++    parser.add_argument("--baseline-samples", type=int, default=100, help="random baseline samples (default 100)")
++    parser.add_argument("--slippage", type=float, default=0.5, help="slippage percent per side (default 0.5)")
++    parser.add_argument("--seed", type=int, default=1403, help="random seed for the baseline (default 1403)")
++    args = parser.parse_args(argv)
++
++    SLIPPAGE = args.slippage / 100.0
++
++    if not os.path.exists(args.db):
++        print(f"ERROR: database not found: {args.db}", file=sys.stderr)
++        return 2
++
++    symbols, index_bars, names = load_history(args.db)
++    caches = {code: build_symbol_cache(bars) for code, bars in symbols.items()}
++    regime = IndexRegime(index_bars)
++    all_dates = [b.date_int for bars in symbols.values() for b in bars]
++    all_dates += [b.date_int for b in index_bars]
++    if not all_dates:
++        print("ERROR: market_history is empty — run the backfill job first.", file=sys.stderr)
++        return 2
++    min_d, max_d = min(all_dates), max(all_dates)
++    windows = build_windows(min_d, max_d, args.windows)
++    if len(windows) < 1:
++        print(
++            f"ERROR: not enough history for a walk-forward window "
++            f"(need ~{TRAIN_YEARS + TEST_YEARS} years; data span {min_d}..{max_d}).",
++            file=sys.stderr,
++        )
++        return 2
++    rng = random.Random(args.seed)
++
++    payload: Dict[str, object] = {
++        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
++        "config": {
++            "db_path": os.path.abspath(args.db),
++            "slippage_pct": args.slippage,
++            "round_trip_commission_pct": ROUND_TRIP_COMMISSION_RATE * 100.0,
++            "seed": args.seed,
++            "baseline_samples": args.baseline_samples,
++            "engine_version_tested": "price-action subset of signal_engine 2.2.0",
++        },
++        "universe": {
++            "symbols": len(symbols),
++            "index_candles": len(index_bars),
++            "min_d": min_d,
++            "max_d": max_d,
++            "windows": len(windows),
++        },
++        "windows": [],
++    }
++
++    aggregate_trades: List[Trade] = []
++    aggregate_blockers: Dict[str, int] = {}
++    for idx, (ts, te, ps, pe) in enumerate(windows, start=1):
++        # ---- tune on TRAIN (all configs reported) ----
++        tested: List[Dict[str, object]] = []
++        best: Optional[Dict[str, object]] = None
++        for params in PARAM_GRID:
++            train_trades, _ = run_window(caches, regime, names, ts, te, params)
++            m = trade_metrics(train_trades)
++            chosen = False
++            entry = {
++                **params,
++                "train_expectancy_pct": m["expectancy_pct"],
++                "train_trades": m["executed"],
++                "train_profit_factor": m["profit_factor"],
++                "chosen": chosen,
++            }
++            eligible = m["executed"] >= 30 and float(m["expectancy_pct"]) > 0
++            if eligible and (best is None or float(m["expectancy_pct"]) > float(best["train_expectancy_pct"])):
++                best = entry
++            tested.append(entry)
++        chosen_params = (
++            {k: best[k] for k in ("max_stop_dist_pct", "min_rr_after_fees")} if best else dict(ENGINE_DEFAULTS)
++        )
++        params_source = "tuned_on_train" if best else "engine_defaults_no_eligible_config"
++        if best is not None:
++            for entry in tested:
++                entry["chosen"] = (
++                    entry["max_stop_dist_pct"] == chosen_params["max_stop_dist_pct"]
++                    and entry["min_rr_after_fees"] == chosen_params["min_rr_after_fees"]
++                )
++
++        # ---- run TEST with the train-chosen parameters ----
++        test_trades, blocked = run_window(caches, regime, names, ps, pe, chosen_params)
++        metrics = trade_metrics(test_trades)
++        for k, v in blocked.items():
++            aggregate_blockers[k] = aggregate_blockers.get(k, 0) + v
++        aggregate_trades.extend(test_trades)
++
++        # ---- baseline on the same test window ----
++        samples = random_baseline(
++            caches, names, test_trades, ps, pe, args.baseline_samples, chosen_params, rng
++        )
++        baseline = baseline_stats(samples)
++
++        payload["windows"].append(
++            {
++                "index": idx,
++                "train_start": ts,
++                "train_end": te,
++                "test_start": ps,
++                "test_end": pe,
++                "chosen_params": chosen_params,
++                "params_source": params_source,
++                "tested_configs": tested,
++                "test_metrics": metrics,
++                "index_test_return_pct": index_return_over(index_bars, ps, pe),
++                "baseline": baseline,
++            }
++        )
++
++    # aggregate across all test windows
++    aggregate_metrics = trade_metrics(aggregate_trades)
++    per_horizon: Dict[str, Dict[str, object]] = {
++        h: trade_metrics([t for t in aggregate_trades if t.horizon == h]) for h in ("SHORT", "MEDIUM")
++    }
++    # pooled baseline across windows for the 3.3 comparison
++    pooled_samples = [w["baseline"] for w in payload["windows"]]
++    n_samples_total = sum(int(s.get("n_samples", 0)) for s in pooled_samples)
++    if n_samples_total:
++        # window-level pooling (documented in the report)
++        def _pool_mean(key: str) -> float:
++            return round(
++                statistics.mean(float(s[key]) for s in pooled_samples if s.get("n_samples")), 3
++            )
++
++        pooled_baseline = {
++            "n_samples": n_samples_total,
++            "expectancy_mean": _pool_mean("expectancy_mean"),
