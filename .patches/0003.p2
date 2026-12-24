@@ -1,0 +1,350 @@
+-                    pass
++            logger.warning("Nightly backup Bale upload failed: %s", exc)
++        if sent_ok:
++            try:
++                os.remove(gz_path)
++            except OSError:
++                pass
++            return
++    # Bale not configured or upload failed -> keep a bounded local copy
++    archived = archive_local_backup(gz_path, settings.backup_dir, settings.local_backup_max_files)
++    if archived:
++        logger.info("Backup archived locally (send failed or Bale unconfigured): %s", archived)
++    else:
++        logger.warning("Backup could neither be sent nor archived locally.")
++
++
++def _setup_rotating_file_log() -> bool:
++    """Phase 3 disk budget: bounded log files under LOG_DIR (Runflare 2.9 GB).
++
++    Returns True when the rotating file handler was attached; on read-only or
++    missing directories logging stays stdout-only (Docker collects stdout).
++    """
++    settings = get_settings()
++    try:
++        from logging.handlers import RotatingFileHandler
++
++        log_dir = Path(settings.log_dir)
++        log_dir.mkdir(parents=True, exist_ok=True)
++        handler = RotatingFileHandler(
++            str(log_dir / "app.log"),
++            maxBytes=settings.log_max_mb * 1024 * 1024,
++            backupCount=settings.log_backup_count,
++            encoding="utf-8",
++        )
++        handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s"))
++        logging.getLogger().addHandler(handler)
++        return True
++    except Exception:
++        return False
+
+
+ def create_app() -> FastAPI:
+@@ -402,6 +447,8 @@ def create_app() -> FastAPI:
+             raise RuntimeError("API_ACCESS_TOKEN is required in production")
+
+         init_db()
++        if _setup_rotating_file_log():
++            logger.info("Rotating file log enabled under %s.", settings.log_dir)
+
+         # One shared connection pool for every adapter (closed on shutdown).
+         shared_client = httpx.AsyncClient(
+diff --git a/backend/app/routers/health.py b/backend/app/routers/health.py
+index def0c9f..a1edd32 100644
+--- a/backend/app/routers/health.py
++++ b/backend/app/routers/health.py
+@@ -3,7 +3,15 @@ from __future__ import annotations
+
+from fastapi import APIRouter
+
+-from ..db import get_disk_free_gb, list_active_lots, list_provider_health
++from ..config import get_settings
++from ..db import (
++    get_db_file_size_mb,
++    get_dir_size_mb,
++    get_disk_free_gb,
++    list_active_lots,
++    list_local_backups,
++    list_provider_health,
++)
+from ..schemas import HealthProviderDto, StopLossHealthDto, SystemHealthDto
+from ..utils import utc_now_iso
+
+@@ -75,9 +83,15 @@ async def get_system_health() -> SystemHealthDto:
+            )
+        )
+
++    # Phase 3 disk report (Runflare 2.9 GB budget): db + rotated backups footprint
++    settings = get_settings()
++    backups = list_local_backups(settings.backup_dir)
+     return SystemHealthDto(
+        status="ok",
+        disk_free_gb=get_disk_free_gb(),
++        db_size_mb=get_db_file_size_mb(),
++        backups_size_mb=get_dir_size_mb(settings.backup_dir),
++        local_backup_files=[str(b["name"]) for b in backups],
+        providers=providers,
+        stop_loss=_stop_loss_health(),
+        checked_at_utc=utc_now_iso(),
+diff --git a/backend/app/schemas.py b/backend/app/schemas.py
+index 8bb627f..63cc31d 100644
+--- a/backend/app/schemas.py
++++ b/backend/app/schemas.py
+@@ -104,6 +104,9 @@ class StopLossHealthDto(BaseModel):
+ class SystemHealthDto(BaseModel):
+     status: str = "ok"
+     disk_free_gb: float = 0.0
++    db_size_mb: float = 0.0
++    backups_size_mb: float = 0.0
++    local_backup_files: List[str] = Field(default_factory=list)
+     providers: List[HealthProviderDto] = Field(default_factory=list)
+     stop_loss: StopLossHealthDto = Field(default_factory=StopLossHealthDto)
+     checked_at_utc: str
+diff --git a/backend/scripts/smoke_test.sh b/backend/scripts/smoke_test.sh
+new file mode 100755
+index 0000000..55f81f6
+--- /dev/null
++++ b/backend/scripts/smoke_test.sh
+@@ -0,0 +1,93 @@
++#!/usr/bin/env bash
++# Phase 3.4 — post-deploy smoke test against the LIVE Runflare service.
++#
++# One line (Termux):
++#   bash backend/scripts/smoke_test.sh https://api.yourdomain.ir YOUR_TOKEN
++#
++# Restart-persistence check (two steps):
++#   bash backend/scripts/smoke_test.sh https://api.yourdomain.ir YOUR_TOKEN persist-mark
++#   (restart the service from the Runflare panel)
++#   bash backend/scripts/smoke_test.sh https://api.yourdomain.ir YOUR_TOKEN persist-check
++set -u
++
++BASE="${1:-}"
++TOKEN="${2:-}"
++MODE="${3:-all}"
++
++PASS=0
++FAIL=0
++
++ok()   { PASS=$((PASS+1)); echo "  [PASS] $1"; }
++bad()  { FAIL=$((FAIL+1)); echo "  [FAIL] $1"; }
++
++if [ -z "$BASE" ] || [ -z "$TOKEN" ]; then
++  echo "usage: bash backend/scripts/smoke_test.sh <base_url> <api_token> [all|persist-mark|persist-check]"
++  exit 2
++fi
++BASE="${BASE%/}"
++
++command -v curl >/dev/null 2>&1 || { echo "ERROR: curl is required"; exit 2; }
++
++echo "== smoke test: $BASE (mode: $MODE) =="
++
++# ---------- 1) 401 without token ----------
++if [ "$MODE" = "all" ]; then
++  CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$BASE/api/v1/system/health")
++  if [ "$CODE" = "401" ]; then ok "بدون توکن -> 401 (احراز هویت فعال است)"; else bad "بدون توکن کد $CODE برگشت (انتظار 401)"; fi
++
++  # ---------- 2) health with token + disk report ----------
++  HEALTH=$(curl -s --max-time 20 -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/system/health")
++  if echo "$HEALTH" | grep -q '"status": *"ok"'; then ok "health endpoint سبز است"; else bad "health پاسخ نامعتبر: $(echo "$HEALTH" | head -c 200)"; fi
++  for FIELD in disk_free_gb db_size_mb backups_size_mb; do
++    if echo "$HEALTH" | grep -q "\"$FIELD\""; then ok "گزارش دیسک شامل $FIELD است"; else bad "در health فیلد $FIELD پیدا نشد"; fi
++  done
++
++  # ---------- 3) real TSETMC / Codal reachability FROM THE SERVER ----------
++  # provider_health is refreshed by the server's own outbound probes; FAILED
++  # means the container cannot reach the source at all.
++  for PID in tsetmc codal; do
++    if echo "$HEALTH" | grep -q '"provider_id": *"$PID", *"status": *"\(FAILED\)"'; then
++      bad "$PID از سرور در دسترس نیست (FAILED)"
++    else
++      ok "$PID از سرور در دسترس است یا در حال تاخیر (DELAYED/CONNECTED)"
++    fi
++  done
++
++  # ---------- 4) ledger endpoint (Phase 3 per-action stats) ----------
++  LEDGER=$(curl -s --max-time 20 -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/ledger/performance")
++  if echo "$LEDGER" | grep -q '"per_action"'; then ok "کارنامه با تفکیک per_action_code برمی‌گردد"; else bad "پاسخ کارنامه فاقد per_action است"; fi
++  if echo "$LEDGER" | grep -q '"experimental"'; then ok "وضعیت برچسب آزمایشی گزارش می‌شود"; else bad "برچسب آزمایشی در پاسخ نیست"; fi
++fi
++
++# ---------- 5) persistence across restart ----------
++if [ "$MODE" = "persist-mark" ]; then
++  NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
++  BODY=$(printf '{"ins_code":"smoke-test","ticker":"SMOKE","company_name":"smoke persistence check","quantity":1,"buy_price_rial":1000,"fee_paid_rial":0,"notes":"%s"}' "$NOW")
++  RESP=$(curl -s --max-time 20 -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
++    -d "$BODY" "$BASE/api/v1/portfolio/lots")
++  LOT_ID=$(echo "$RESP" | sed -n 's/.*"id": *\([0-9]*\).*/\1/p' | head -1)
++  if [ -n "$LOT_ID" ]; then
++    echo "$LOT_ID" > /tmp/salvia_smoke_lot_id
++    ok "لات نشانگر ثبت شد (id=$LOT_ID). الان سرویس را از پنل ری‌استارت کن و بعد persist-check را اجرا کن."
++  else
++    bad "ثبت لات نشانگر ناموفق: $(echo "$RESP" | head -c 200)"
++  fi
++fi
++
++if [ "$MODE" = "persist-check" ]; then
++  LOT_ID=$(cat /tmp/salvia_smoke_lot_id 2>/dev/null || echo "")
++  if [ -z "$LOT_ID" ]; then bad "فایل نشانگر پیدا نشد — اول persist-mark را اجرا کن"; else
++    RESP=$(curl -s --max-time 20 -H "Authorization: Bearer $TOKEN" "$BASE/api/v1/portfolio")
++    if echo "$RESP" | grep -q "\"id\": *$LOT_ID"; then
++      # cleanup: remove the marker lot so the portfolio stays real
++      curl -s -o /dev/null --max-time 20 -X DELETE -H "Authorization: Bearer $TOKEN" \
++        "$BASE/api/v1/portfolio/lots/$LOT_ID"
++      ok "دیتا بعد از restart ماندگار بود (لات $LOT_ID موجود بود و پاک شد)"
++    else
++      bad "لات $LOT_ID بعد از restart پیدا نشد — /data mount دائمی نیست"
++    fi
++  fi
++fi
++
++echo "== result: $PASS passed, $FAIL failed =="
++[ "$FAIL" -eq 0 ] && exit 0 || exit 1
+diff --git a/backend/tests/test_phase3.py b/backend/tests/test_phase3.py
+index 52b04c9..ec927d5 100644
+--- a/backend/tests/test_phase3.py
++++ b/backend/tests/test_phase3.py
+@@ -631,5 +631,176 @@ class TestBacktestEndToEnd(unittest.TestCase):
++            self.assertIn("محدودیت‌های صادقانه", md)
++
++
++# =====================================================================
++# 3.4 — Runflare deploy: backup retention, disk report, deploy zip
++# =====================================================================
++class TestBackupRetention(_TempDbMixin, unittest.TestCase):
++    def setUp(self) -> None:
++        _reset_settings_env()
++        self._init_temp_db()
++        self.backup_dir = os.path.join(self.tmp_dir.name, "backups")
++        self.gz_paths = []
++        for i in range(5):
++            p = os.path.join(self.tmp_dir.name, f"bourse_backup_2026120{i}.db.gz")
++            Path(p).write_bytes(b"fake-gz-" + str(i).encode())
++            self.gz_paths.append(p)
++
++    def tearDown(self) -> None:
++        self._cleanup_temp_db()
++
++    def test_archive_keeps_only_newest_three(self) -> None:
++        for p in self.gz_paths:
++            db.archive_local_backup(p, self.backup_dir, 3)
++        kept = db.list_local_backups(self.backup_dir)
++        self.assertEqual(len(kept), 3)
++        names = [b["name"] for b in kept]
++        # newest-first ordering, newest three of 20261200..20261204
++        self.assertEqual(names[0], "bourse_backup_20261204.db.gz")
++        self.assertNotIn("bourse_backup_20261200.db.gz", names)
++        for p in self.gz_paths[:2]:
++            self.assertFalse(os.path.exists(p))  # moved & pruned away
++
++    def test_list_local_backups_missing_dir_is_empty(self) -> None:
++        self.assertEqual(db.list_local_backups("/nonexistent-xyz"), [])
++
++
++class TestNightlyMaintenanceBackupRules(_TempDbMixin, unittest.TestCase):
++    """gz deleted after a successful Bale send; archived (<=3) on failure."""
++
++    TOKEN = "test-token-abc"
++
++    def setUp(self) -> None:
++        _reset_settings_env()
++        os.environ["API_ACCESS_TOKEN"] = self.TOKEN
++        os.environ["BACKUP_DIR"] = os.path.join(tempfile.gettempdir(), "phase3_backups_test")
++        self._init_temp_db()
++
++    def tearDown(self) -> None:
++        import shutil
++
++        shutil.rmtree(os.environ.get("BACKUP_DIR", ""), ignore_errors=True)
++        os.environ.pop("BACKUP_DIR", None)
++        os.environ.pop("API_ACCESS_TOKEN", None)
++        _reset_settings_env()
++        self._cleanup_temp_db()
++
++    def _app_with_bale(self, send_raises: bool):
++        from app.main import create_app
++
++        app = create_app()
++
++        class _Bale:
++            def is_configured(self) -> bool:
++                return True
++
++            async def send_backup_file(self, path, caption=""):
++                if send_raises:
++                    raise RuntimeError("send failed")
++                return True
++
++        app.state.bale = _Bale()
++        return app
++
++    def test_failed_send_archives_locally(self) -> None:
++        import asyncio
++
++        from app.main import _job_nightly_maintenance
++
++        app = self._app_with_bale(send_raises=True)
++        asyncio.run(_job_nightly_maintenance(app))
++        from app.config import get_settings
++
++        kept = db.list_local_backups(get_settings().backup_dir)
++        self.assertEqual(len(kept), 1)
++        self.assertTrue(kept[0]["name"].startswith("bourse_backup_"))
++
++    def test_successful_send_deletes_gz(self) -> None:
++        import asyncio
++
++        from app.main import _job_nightly_maintenance
++
++        app = self._app_with_bale(send_raises=False)
++        asyncio.run(_job_nightly_maintenance(app))
++        from app.config import get_settings
++
++        kept = db.list_local_backups(get_settings().backup_dir)
++        self.assertEqual(kept, [])  # nothing kept locally after a successful send
++
++
++class TestHealthDiskReport(_TempDbMixin, unittest.TestCase):
++    TOKEN = "test-token-abc"
++
++    def setUp(self) -> None:
++        _reset_settings_env()
++        os.environ["API_ACCESS_TOKEN"] = self.TOKEN
++        self._init_temp_db()
++
++    def tearDown(self) -> None:
++        os.environ.pop("API_ACCESS_TOKEN", None)
++        _reset_settings_env()
++        self._cleanup_temp_db()
++
++    def test_health_reports_db_and_backup_footprint(self) -> None:
++        from fastapi.testclient import TestClient
++
++        from app.main import create_app
++
++        app = create_app()
++        client = TestClient(app)
++        headers = {"Authorization": f"Bearer {self.TOKEN}"}
++        with client:
++            body = client.get("/api/v1/system/health", headers=headers).json()
++        self.assertEqual(body["status"], "ok")
++        for field in ("disk_free_gb", "db_size_mb", "backups_size_mb", "local_backup_files"):
++            self.assertIn(field, body)
++        self.assertIsInstance(body["local_backup_files"], list)
++
++
++class TestDeployZip(unittest.TestCase):
++    """make_deploy_zip.sh must pack Dockerfile + .dockerignore + backend/ only."""
++
++    def test_zip_contents_and_no_secrets(self) -> None:
++        import shutil
++        import subprocess
++        import zipfile
++
++        repo_root = BACKEND_DIR.parent
++        out_zip = repo_root / "salvia-deploy.zip"
++        out_sum = repo_root / "salvia-deploy.zip.sha256"
++        try:
++            result = subprocess.run(
++                ["bash", str(repo_root / "make_deploy_zip.sh")],
++                cwd=str(repo_root),
++                capture_output=True,
