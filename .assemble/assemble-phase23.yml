@@ -1,16 +1,12 @@
 name: Assemble phases 2+3 integration branch
 
-# One-shot automation: applies the phase-3 payload (verified against the
-# author's integration branch by tree SHA) on top of main + phase 2
-# (origin/upgrade/phase3 = 984fd90), runs the backend test suite, and only
-# then force-pushes the assembled tree to upgrade/phase2-3 for the PR.
-# Payload parts are extracted straight from THIS branch's git objects into
-# /tmp — the worktree and index never see them, so the final branch contains
-# exactly the product tree, nothing else.
-#
-# NOTE: this file is staged at .assemble/ (regular path). Copy it to
-# .github/workflows/assemble-phase23.yml and push this branch to trigger it —
-# see .assemble/install_workflow.sh which does exactly that.
+# One-shot automation: merges phase 2 (origin/upgrade/phase3 = 984fd90) and
+# phase 3 (origin/automation/phase3-raw = 5ad0813, pushed from the owner's
+# upgrade-phase3.bundle) on top of main, applies the two small verified
+# patches (fixes.b64 + readme.b64 staged on automation/assemble-phase23),
+# runs the backend test suite, verifies the resulting tree against the
+# reviewed integration tree SHA, and only then force-pushes upgrade/phase2-3
+# which is the head branch of the final pull request.
 
 on:
   push:
@@ -22,7 +18,7 @@ permissions:
 
 jobs:
   assemble:
-    name: Merge phase2 + apply phase3 payload + tests + push
+    name: Merge phase2+phase3 + patches + tests + push
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -37,22 +33,6 @@ jobs:
           git config user.name "Salar Farzaneh"
           git config user.email "salar.farzaneh420@gmail.com"
 
-      - name: Extract and verify payload patches (into /tmp only)
-        run: |
-          git fetch origin automation/assemble-phase23
-          mkdir -p /tmp/payload
-          git archive FETCH_HEAD .assemble | tar -x -C /tmp/payload
-          cat /tmp/payload/.assemble/p3.part00.b64 /tmp/payload/.assemble/p3.part01.b64 /tmp/payload/.assemble/p3.part02.b64 /tmp/payload/.assemble/p3.part03.b64 > /tmp/payload/phase3.b64
-          base64 -d /tmp/payload/phase3.b64 | xz -dc > /tmp/payload/phase3.diff
-          base64 -d /tmp/payload/.assemble/fixes.b64  | xz -dc > /tmp/payload/fixes.diff
-          base64 -d /tmp/payload/.assemble/readme.b64 | xz -dc > /tmp/payload/readme.diff
-          cd /tmp/payload
-          sha256sum -c - <<'SHA'
-          7948d9288b3c27ab588ecbaf83419458e6658c9e35f9277be750507f5cab6bc9  phase3.diff
-          9f68f7990f86a85d26074c696827537e5e1750b49334334ef39d4f20b656d566  fixes.diff
-          6472dd7976b4804c674f916103515408a1a8fc96809e884d4dacf64ae2d6f321  readme.diff
-          SHA
-
       - name: Merge phase 2 (README stays the owner's main version)
         run: |
           git fetch origin upgrade/phase3
@@ -61,13 +41,28 @@ jobs:
           git add -A
           git commit -m "Merge phase 2: deterministic signal engine, SignalContract, hard filters, two-condition regime"
 
-      - name: Apply phase 3 payload (honest ledger, walk-forward backtest, deploy hardening)
+      - name: Merge phase 3 from bundle branch (README stays main's version)
         run: |
-          git apply /tmp/payload/phase3.diff
+          git fetch origin automation/phase3-raw
+          git merge --no-ff --no-commit FETCH_HEAD || true
+          git checkout --ours README.md
           git add -A
-          git commit -m "Phase 3: honest ledger with horizon/engine_version/target-stop hits, walk-forward backtest, deploy hardening"
+          git commit -m "Merge phase 3: honest ledger, walk-forward backtest, deploy hardening"
 
-      - name: Apply hotfix payload (package-relative STATIC_DIST_DIR + permission-safe is_dir)
+      - name: Extract and verify small patches (into /tmp only)
+        run: |
+          git fetch origin automation/assemble-phase23
+          mkdir -p /tmp/payload
+          git archive FETCH_HEAD .assemble | tar -x -C /tmp/payload
+          base64 -d /tmp/payload/.assemble/fixes.b64  | xz -dc > /tmp/payload/fixes.diff
+          base64 -d /tmp/payload/.assemble/readme.b64 | xz -dc > /tmp/payload/readme.diff
+          cd /tmp/payload
+          sha256sum -c - <<'SHA'
+          9f68f7990f86a85d26074c696827537e5e1750b49334334ef39d4f20b656d566  fixes.diff
+          6472dd7976b4804c674f916103515408a1a8fc96809e884d4dacf64ae2d6f321  readme.diff
+          SHA
+
+      - name: Apply hotfix patch (package-relative STATIC_DIST_DIR + permission-safe is_dir)
         run: |
           git apply /tmp/payload/fixes.diff
           git add -A
