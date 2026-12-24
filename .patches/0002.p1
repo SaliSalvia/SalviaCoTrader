@@ -1,0 +1,350 @@
+From f2ded40cc8d74ab7cba5db23b628893359fc9597 Mon Sep 17 00:00:00 2001
+From: Z User <z@container>
+Date: Wed, 23 Dec 2026 14:57:02 +0000
+Subject: [PATCH 2/4] feat(phase3-3.1): walk-forward backtest script
+ (stdlib-only) + 3.3 criteria auto-check
+
+- backend/scripts/backtest.py: read-only SQLite, sliding 3y-train/1y-test
+  windows, params tuned on train only, every tested config reported
+- realistic fills: t+1 open entry, limit-up day booked not-executed,
+  same-candle stop+target -> stop (conservative), horizon close exit,
+  1.25% round-trip fee + configurable adverse slippage per side
+- precomputed prefix-stable indicator caches (identical to the engine's
+  window math, verified by unit test) for Termux-friendly speed
+- random baseline >=100 samples on the same symbols and test-window days
+- metrics: trades, hit rate, expectancy, profit factor, max drawdown,
+  per-horizon, per-blocker breakdown, TEDPIX comparison, baseline
+  percentiles, honest limitations section
+- 3.3: experimental-label criteria auto-evaluated on test windows;
+  verdict reported, removal decision stays with the project owner
+- backend/scripts/make_fixture_db.py: clearly-labeled synthetic fixture
+- 9 new unit tests (hand-computed fills, engine-mirror equivalence,
+  baseline percentiles, criteria, end-to-end JSON+MD)
+---
+ backend/scripts/backtest.py        | 1049 ++++++++++++++++++++++++++++
+ backend/scripts/make_fixture_db.py |  140 ++++
+ backend/tests/test_phase3.py       |  223 ++++++
+ 3 files changed, 1412 insertions(+)
+ create mode 100644 backend/scripts/backtest.py
+ create mode 100644 backend/scripts/make_fixture_db.py
+
+diff --git a/backend/scripts/backtest.py b/backend/scripts/backtest.py
+new file mode 100644
+index 0000000..3bc2b0f
+--- /dev/null
++++ b/backend/scripts/backtest.py
+@@ -0,0 +1,1049 @@
++#!/usr/bin/env python3
++"""Walk-forward backtest for the SalviaCoTrader signal engine (Phase 3.1).
++
++Honesty rules implemented here (from the Phase 3 roadmap):
++- stdlib ONLY (no pandas/numpy/httpx) so it runs on Termux; market data is read
++  from a READ-ONLY copy of the production SQLite database.
++- walk-forward windows: parameters are tuned on TRAIN only, TEST stays untouched.
++- every tested configuration (including failing ones) is recorded in the report.
++- realistic fills: a signal on day t enters at the t+1 OPEN; a limit-up entry day
++  (open == high, i.e. likely buy queue) is booked as NOT EXECUTED and excluded
++  from win/loss statistics (counted separately).
++- conservative same-candle rule: if both stop and target are touched inside one
++  candle, the STOP is assumed to fill first.
++- horizon exit: if neither level is touched by the horizon's last trading day,
++  the trade exits at that day's close.
++- fees: 1.25% round trip (same constants as backend/app/config.py) plus
++  configurable slippage (default 0.5% per side, applied adversely).
++- no survivorship scrubbing: every symbol present in the database (including
++  halted/delisted ones whose history simply stops) stays in the universe. The
++  report states the remaining limitation: symbols never backfilled into the
++  database cannot be included.
++- random baseline: >=100 samples of random entries on the SAME symbols and the
++  SAME test-window days with the SAME exit rules, to measure the engine against
++  pure chance.
++
++What is replayed vs. what is NOT (documented honestly):
++The backtest replays the price-action subset of the Phase 2 engine that is
++computable from OHLCV history: >=120 candles, liquidity (median 20-day traded
++value), EMA20/EMA50 alignment, real swing-high target / swing-low-0.5*ATR stop,
++stop-distance cap, R/R after fees, index regime (TEDPIX above EMA50), and
++horizon compatibility. Codal/fundamental/news/flow vetoes and live queue states
++are NOT backtestable from OHLCV; they are reported as an explicit limitation,
++never silently skipped.
++
++Usage (one line, Termux-friendly):
++    python backtest.py --db /path/to/bourse.db --out results/
++"""
++
++from __future__ import annotations
++
++import argparse
++import bisect
++import json
++import math
++import os
++import random
++import sqlite3
++import statistics
++import sys
++from dataclasses import dataclass, field
++from datetime import datetime, timezone
++from pathlib import Path
++from typing import Dict, List, Optional, Sequence, Tuple
++
++# ---------------------------------------------------------------------------
++# Import the PRODUCTION indicator code (single source of truth) without pulling
++# httpx/cachetools: inject a stdlib CandleBar stub for app.adapters.tsetmc.
++# ---------------------------------------------------------------------------
++BACKEND_DIR = Path(__file__).resolve().parents[1]
++if str(BACKEND_DIR) not in sys.path:
++    sys.path.insert(0, str(BACKEND_DIR))
++
++
++def _import_engine_modules():
++    """Import the production indicator module without third-party dependencies.
++
++    Preferred path: import the real `app.engines.technical` (works whenever
++    httpx/cachetools are importable — e.g. inside the test suite, so the real
++    adapter module is never shadowed). Fallback for stdlib-only environments
++    (Termux): inject a CandleBar stub module so the relative import inside
++    technical.py resolves without httpx.
++    """
++    import types
++
++    try:
++        from app.engines import technical as technical_mod
++
++        return technical_mod
++    except Exception:
++        # clean partially-initialized modules before retrying with the stub
++        for name in ("app.engines.technical", "app.adapters.tsetmc"):
++            sys.modules.pop(name, None)
++        stub = types.ModuleType("app.adapters.tsetmc")
++        stub.CandleBar = CandleBar
++        stub.__doc__ = "stdlib stub injected by backtest.py (no httpx environment)"
++        sys.modules["app.adapters.tsetmc"] = stub
++        from app.engines import technical as technical_mod
++
++        return technical_mod
++
++
++@dataclass
++class CandleBar:
++    date_int: int
++    open: float
++    high: float
++    low: float
++    close: float
++    volume: float
++    last_price: float = 0.0
++
++
++technical = _import_engine_modules()
++
++# Financial constants — must mirror backend/app/config.py exactly.
++BUY_COMMISSION_RATE = 0.003712
++SELL_COMMISSION_AND_TAX_RATE = 0.008788
++ROUND_TRIP_COMMISSION_RATE = 0.0125
++MIN_VALUE_RIAL = 5_000_000_000
++MIN_HISTORY_CANDLES = 120
++HORIZON_MAX_DAYS = {"SHORT": 10, "MEDIUM": 45}
++INDEX_INS_CODE = "32097828799138957"
++
++# Walk-forward defaults: train 3 years, test 1 year, sliding.
++TRAIN_YEARS = 3
++TEST_YEARS = 1
++MIN_WINDOWS = 3
++
++# Tuning grid (tuned on TRAIN only; every cell is reported, pass or fail).
++PARAM_GRID: List[Dict[str, float]] = [
++    {"max_stop_dist_pct": 6.0, "min_rr_after_fees": 1.3},
++    {"max_stop_dist_pct": 6.0, "min_rr_after_fees": 1.5},
++    {"max_stop_dist_pct": 8.0, "min_rr_after_fees": 1.3},
++    {"max_stop_dist_pct": 8.0, "min_rr_after_fees": 1.5},
++]
++ENGINE_DEFAULTS = {"max_stop_dist_pct": 8.0, "min_rr_after_fees": 1.5}
++
++BLOCKER_LABELS_FA = {
++    "insufficient_history": "سابقهٔ کندل کمتر از ۱۲۰ روز",
++    "low_liquidity": "ارزش معاملات پایین‌تر از حد نقدشوندگی",
++    "no_uptrend": "روند صعودی (EMA20/EMA50) برقرار نیست",
++    "defensive_regime": "رژیم بازار تدافعی (شاخص زیر EMA50)",
++    "no_real_target": "سقف واقعی (پیوت) یافت نشد",
++    "no_real_stop": "کف واقعی (پیوت) برای حد ضرر یافت نشد",
++    "stop_too_far": "فاصلهٔ حد ضرر بیش از حد مجاز",
++    "rr_below_min": "نسبت ریسک/ریوارد پس از کارمزد کمتر از حد",
++    "target_beyond_horizon": "هدف دورتر از افق معامله",
++    "stop_beyond_horizon": "حد ضرر دورتر از افق معامله",
++    "not_executed_limit_up": "روز ورود صف خرید — معامله انجام نشد",
++    "not_executed_no_next_day": "روز بعدِ سیگنال در داده موجود نیست",
++}
++
++
++# ---------------------------------------------------------------------------
++# Data model
++# ---------------------------------------------------------------------------
++@dataclass
++class Trade:
++    symbol: str
++    ins_code: str
++    horizon: str
++    signal_d: int
++    entry_d: int
++    entry_price: float
++    stop: float
++    target: float
++    exit_d: Optional[int]
++    exit_price: Optional[float]
++    outcome: str  # "target" | "stop" | "horizon" | "not_executed"
++    net_return_pct: Optional[float]
++    gross_return_pct: Optional[float]
++    blocker: Optional[str] = None
++
++
++@dataclass
++class WindowResult:
++    train_start: int
++    train_end: int
++    test_start: int
++    test_end: int
++    chosen_params: Dict[str, float]
++    tested_configs: List[Dict[str, object]] = field(default_factory=list)
++    trades: List[Trade] = field(default_factory=list)
++    blocked_counts: Dict[str, int] = field(default_factory=dict)
++
++
++# ---------------------------------------------------------------------------
++# Data access (read-only)
++# ---------------------------------------------------------------------------
++def load_history(db_path: str) -> Tuple[Dict[str, List[CandleBar]], List[CandleBar], Dict[str, str]]:
++    """Read market_history read-only; returns (symbol->bars, index bars, ins_code->ticker)."""
++    uri = f"file:{db_path}?mode=ro"
++    conn = sqlite3.connect(uri, uri=True, timeout=30.0)
++    try:
++        conn.row_factory = sqlite3.Row
++        names: Dict[str, str] = {}
++        try:
++            for row in conn.execute("SELECT ins_code, ticker FROM instruments_cache"):
++                names[str(row["ins_code"])] = str(row["ticker"])
++        except sqlite3.OperationalError:
++            pass  # instruments cache empty/missing — fall back to ins_code labels
++        hist: Dict[str, List[CandleBar]] = {}
++        for row in conn.execute(
++            "SELECT ins_code, d_even, open, high, low, close, volume FROM market_history ORDER BY ins_code, d_even"
++        ):
++            code = str(row["ins_code"])
++            hist.setdefault(code, []).append(
++                CandleBar(
++                    date_int=int(row["d_even"]),
++                    open=float(row["open"] or 0.0),
++                    high=float(row["high"] or 0.0),
++                    low=float(row["low"] or 0.0),
++                    close=float(row["close"] or 0.0),
++                    volume=float(row["volume"] or 0.0),
++                )
++            )
++    finally:
++        conn.close()
++    index_bars = hist.pop(INDEX_INS_CODE, [])
++    # drop empty symbols and symbols with all-zero closes (corrupt rows)
++    cleaned = {
++        code: [b for b in bars if b.close > 0]
++        for code, bars in hist.items()
++        if bars
++    }
++    cleaned = {code: bars for code, bars in cleaned.items() if len(bars) >= MIN_HISTORY_CANDLES}
++    return cleaned, index_bars, names
++
++
++# ---------------------------------------------------------------------------
++# Window math on Jalali d_even (YYYYMMDD int)
++# ---------------------------------------------------------------------------
++def _year(d: int) -> int:
++    return d // 10000
++
++
++def _add_years(d: int, years: int) -> int:
++    return (_year(d) + years) * 10000 + (d % 10000)
++
++
++def build_windows(min_d: int, max_d: int, n_windows: int) -> List[Tuple[int, int, int, int]]:
++    """Sliding walk-forward windows: (train_start, train_end, test_start, test_end)."""
++    windows: List[Tuple[int, int, int, int]] = []
++    train_start = min_d
++    for i in range(n_windows):
++        ts = _add_years(train_start, i * TEST_YEARS)
++        te = _add_years(ts, TRAIN_YEARS)
++        ps, pe = te, _add_years(te, TEST_YEARS)
++        if pe > max_d:
++            pe = max_d
++        if _add_years(ts, TRAIN_YEARS + TEST_YEARS) > max_d + 10000:
++            # not enough data for a full train+test slice here
++            break
++        windows.append((ts, te, ps, pe))
++    return windows
++
++
++# ---------------------------------------------------------------------------
++# Signal replay (price-action subset of the Phase 2 engine)
++# ---------------------------------------------------------------------------
++@dataclass
++class SymbolCache:
++    """Per-symbol precomputed indicator series — prefix-stable, so the value at
++    index t is EXACTLY what analyze_technicals(bars[:t+1]) would return:
++
++    - ema20/ema50: ema_series starts the recursion at bar 0, so the value at t
++      equals the engine's value on the window ending at t.
++    - atr14: compute_atr uses the Wilder recursion over the full window from
++      bar 0 — same prefix property.
++    - pivots: a 2-2 fractal pivot at index i is confirmed by bars i+1, i+2, so
++      it appears in the engine's window pivots exactly when t >= i+2.
++    - medval20 / band20: rolling windows of the last 20 bars ending at t.
++    """
++
++    bars: List[CandleBar]
++    ema20: List[float]
++    ema50: List[float]
++    atr14: List[float]
++    medval20: List[float]
++    band20: List[float]
++    pivot_hi_events: List[Tuple[int, float]] = field(default_factory=list)  # (confirm_by_index, price)
++    pivot_lo_events: List[Tuple[int, float]] = field(default_factory=list)
++
++
++@dataclass
++class PivotView:
++    """Mutable, forward-only view of a SymbolCache's pivots.
++
++    Days must be visited in ascending order per view (the engine loop and each
++    baseline sample both do); create a fresh view to restart from day 0.
++    """
++
++    cache: SymbolCache
++    hi_sorted: List[float] = field(default_factory=list)
++    lo_sorted: List[float] = field(default_factory=list)
++    _hi_ptr: int = 0
++    _lo_ptr: int = 0
++
++    def sync(self, t: int) -> None:
++        events = self.cache.pivot_hi_events
++        while self._hi_ptr < len(events) and events[self._hi_ptr][0] <= t:
++            bisect.insort(self.hi_sorted, events[self._hi_ptr][1])
++            self._hi_ptr += 1
++        events = self.cache.pivot_lo_events
++        while self._lo_ptr < len(events) and events[self._lo_ptr][0] <= t:
++            bisect.insort(self.lo_sorted, events[self._lo_ptr][1])
++            self._lo_ptr += 1
++
++    def nearest_high_above(self, price: float) -> Optional[float]:
++        i = bisect.bisect_right(self.hi_sorted, price)
++        return self.hi_sorted[i] if i < len(self.hi_sorted) else None
++
++    def nearest_low_below(self, price: float) -> Optional[float]:
++        i = bisect.bisect_left(self.lo_sorted, price)
++        return self.lo_sorted[i - 1] if i > 0 else None
++
++
++def build_symbol_cache(bars: List[CandleBar]) -> SymbolCache:
++    closes = [b.close for b in bars]
++    ema20 = technical.ema_series(closes, 20)
++    ema50 = technical.ema_series(closes, 50)
++
++    # ATR(14) — exact replication of technical.compute_atr on every prefix.
++    atr14: List[float] = []
