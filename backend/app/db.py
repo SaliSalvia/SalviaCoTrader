@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS recommendation_ledger (
     ticker TEXT NOT NULL,
     role TEXT NOT NULL,
     action_code TEXT NOT NULL,
+    horizon TEXT,
+    engine_version TEXT,
     confluence_score INTEGER NOT NULL,
     price_at_rec_rial INTEGER NOT NULL,
     stop_loss_rial INTEGER,
@@ -97,10 +99,16 @@ CREATE TABLE IF NOT EXISTS recommendation_ledger (
     eval_20d_return_pct REAL,
     eval_60d_return_pct REAL,
     benchmark_20d_pct REAL,
+    target_hit INTEGER,
+    target_hit_date INTEGER,
+    stop_hit INTEGER,
+    stop_hit_date INTEGER,
+    evaluated_at TEXT,
     created_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_ledger_created_at ON recommendation_ledger(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_action_code ON recommendation_ledger(action_code);
 
 CREATE TABLE IF NOT EXISTS provider_health (
     provider_id TEXT PRIMARY KEY,
@@ -124,6 +132,15 @@ CREATE TABLE IF NOT EXISTS backfill_progress (
     last_date_int INTEGER,
     bars_upserted INTEGER NOT NULL DEFAULT 0,
     completed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS flow_history (
+    ins_code TEXT NOT NULL,
+    d_even INTEGER NOT NULL,
+    net_flow_billion_toman REAL,
+    buyer_power_ratio REAL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY (ins_code, d_even)
 );
 """
 
@@ -190,6 +207,17 @@ def _run_idempotent_migrations(conn: sqlite3.Connection) -> None:
     """Add columns introduced in later releases to existing databases (safe to re-run)."""
     _ensure_column(conn, "portfolio_lots", "stop_loss_rial", "INTEGER")
     _ensure_column(conn, "portfolio_lots", "high_water_mark_rial", "INTEGER")
+    # Phase 3 honest-ledger columns (existing databases keep all their rows).
+    _ensure_column(conn, "recommendation_ledger", "horizon", "TEXT")
+    _ensure_column(conn, "recommendation_ledger", "engine_version", "TEXT")
+    _ensure_column(conn, "recommendation_ledger", "target_hit", "INTEGER")
+    _ensure_column(conn, "recommendation_ledger", "target_hit_date", "INTEGER")
+    _ensure_column(conn, "recommendation_ledger", "stop_hit", "INTEGER")
+    _ensure_column(conn, "recommendation_ledger", "stop_hit_date", "INTEGER")
+    _ensure_column(conn, "recommendation_ledger", "evaluated_at", "TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ledger_action_code ON recommendation_ledger(action_code)"
+    )
 
 
 # ---------------- Portfolio Lots ----------------
@@ -483,10 +511,10 @@ def insert_ledger_entry(entry: Dict[str, Any]) -> None:
         conn.execute(
             """
             INSERT OR IGNORE INTO recommendation_ledger (
-                id, source_type, ins_code, ticker, role, action_code,
-                confluence_score, price_at_rec_rial, stop_loss_rial,
+                id, source_type, ins_code, ticker, role, action_code, horizon,
+                engine_version, confluence_score, price_at_rec_rial, stop_loss_rial,
                 target_rial, index_at_rec, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 entry["id"],
@@ -495,6 +523,8 @@ def insert_ledger_entry(entry: Dict[str, Any]) -> None:
                 entry["ticker"],
                 entry["role"],
                 entry["action_code"],
+                entry.get("horizon"),
+                entry.get("engine_version"),
                 int(entry["confluence_score"]),
                 int(entry["price_at_rec_rial"]),
                 entry.get("stop_loss_rial"),
@@ -523,7 +553,8 @@ def list_all_ledger_entries() -> List[Dict[str, Any]]:
 
 
 def list_unfinished_ledger_entries() -> List[Dict[str, Any]]:
-    """Every ledger entry that still misses at least one evaluation horizon (no LIMIT)."""
+    """Every ledger entry that still misses at least one evaluation horizon (no LIMIT)
+    or still has an unresolved target/stop hit check."""
     with db_conn() as conn:
         rows = conn.execute(
             """
@@ -532,6 +563,8 @@ def list_unfinished_ledger_entries() -> List[Dict[str, Any]]:
                OR eval_20d_return_pct IS NULL
                OR eval_60d_return_pct IS NULL
                OR benchmark_20d_pct IS NULL
+               OR (target_rial IS NOT NULL AND target_hit IS NULL)
+               OR (stop_loss_rial IS NOT NULL AND stop_hit IS NULL)
             ORDER BY created_at ASC
             """
         ).fetchall()
@@ -544,7 +577,13 @@ def update_ledger_eval(
     eval_20d: Optional[float] = None,
     eval_60d: Optional[float] = None,
     benchmark_20d: Optional[float] = None,
+    target_hit: Optional[int] = None,
+    target_hit_date: Optional[int] = None,
+    stop_hit: Optional[int] = None,
+    stop_hit_date: Optional[int] = None,
+    evaluated_at: Optional[str] = None,
 ) -> None:
+    """Idempotent: COALESCE keeps already-evaluated values intact on re-runs."""
     with db_conn() as conn:
         conn.execute(
             """
@@ -552,10 +591,26 @@ def update_ledger_eval(
                 eval_5d_return_pct = COALESCE(?, eval_5d_return_pct),
                 eval_20d_return_pct = COALESCE(?, eval_20d_return_pct),
                 eval_60d_return_pct = COALESCE(?, eval_60d_return_pct),
-                benchmark_20d_pct = COALESCE(?, benchmark_20d_pct)
+                benchmark_20d_pct = COALESCE(?, benchmark_20d_pct),
+                target_hit = COALESCE(?, target_hit),
+                target_hit_date = COALESCE(?, target_hit_date),
+                stop_hit = COALESCE(?, stop_hit),
+                stop_hit_date = COALESCE(?, stop_hit_date),
+                evaluated_at = COALESCE(?, evaluated_at)
             WHERE id = ?
             """,
-            (eval_5d, eval_20d, eval_60d, benchmark_20d, entry_id),
+            (
+                eval_5d,
+                eval_20d,
+                eval_60d,
+                benchmark_20d,
+                target_hit,
+                target_hit_date,
+                stop_hit,
+                stop_hit_date,
+                evaluated_at,
+                entry_id,
+            ),
         )
 
 
@@ -781,6 +836,56 @@ def list_all_instrument_codes() -> List[str]:
         return [str(r["ins_code"]) for r in rows]
 
 
+# ---------------- Real Money Flow History (Phase 2 flow trend) ----------------
+
+def upsert_flow_history(
+    ins_code: str,
+    d_even: int,
+    net_flow_billion_toman: Optional[float],
+    buyer_power_ratio: Optional[float] = None,
+) -> None:
+    """Store one real (حقیقی) net-flow observation per symbol/trading day."""
+    if not ins_code or int(d_even) <= 0 or net_flow_billion_toman is None:
+        return
+    with db_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO flow_history (ins_code, d_even, net_flow_billion_toman, buyer_power_ratio, recorded_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(ins_code, d_even) DO UPDATE SET
+                net_flow_billion_toman = excluded.net_flow_billion_toman,
+                buyer_power_ratio = excluded.buyer_power_ratio,
+                recorded_at = excluded.recorded_at
+            """,
+            (str(ins_code), int(d_even), float(net_flow_billion_toman), buyer_power_ratio, utc_now_iso()),
+        )
+
+
+def list_flow_history(
+    ins_code: str,
+    limit: int = 6,
+    before_d_even: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Chronological (oldest -> newest) stored daily real-money flow rows."""
+    with db_conn() as conn:
+        if before_d_even is not None:
+            rows = conn.execute(
+                "SELECT * FROM flow_history WHERE ins_code = ? AND d_even < ? ORDER BY d_even DESC LIMIT ?",
+                (str(ins_code), int(before_d_even), int(limit)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM flow_history WHERE ins_code = ? ORDER BY d_even DESC LIMIT ?",
+                (str(ins_code), int(limit)),
+            ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+
+def get_recent_trading_dates_from_history(limit: int = 7) -> List[int]:
+    """Alias kept explicit for callers that build Codal freshness cutoffs."""
+    return get_recent_trading_dates(limit=limit)
+
+
 def delete_all_analysis_cache() -> int:
     with db_conn() as conn:
         cur = conn.execute("DELETE FROM analysis_cache")
@@ -857,3 +962,55 @@ def create_compressed_backup() -> str:
     except OSError:
         pass
     return str(gz_path)
+
+
+def archive_local_backup(gz_path: str, backup_dir: str, max_files: int = 3) -> Optional[str]:
+    """Keep a failed-send backup locally, rotated to the newest `max_files` files.
+
+    Returns the archived path (or None on failure). Called only when the Bale
+    upload did NOT succeed, so the disk budget stays bounded (Runflare 2.9 GB).
+    """
+    try:
+        target_dir = Path(backup_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / Path(gz_path).name
+        shutil.move(gz_path, str(target))
+        backups = sorted(target_dir.glob("bourse_backup_*.db.gz"))
+        for old in backups[:-max_files] if max_files > 0 else backups:
+            try:
+                os.remove(str(old))
+            except OSError:
+                pass
+        return str(target)
+    except OSError:
+        return None
+
+
+def list_local_backups(backup_dir: str) -> List[Dict[str, Any]]:
+    """Inventory of rotated local backup files (name, size_mb) — newest first."""
+    try:
+        files = sorted(Path(backup_dir).glob("bourse_backup_*.db.gz"), reverse=True)
+        return [
+            {"name": f.name, "size_mb": round(f.stat().st_size / (1024 * 1024), 2)}
+            for f in files
+        ]
+    except OSError:
+        return []
+
+
+def get_db_file_size_mb() -> float:
+    try:
+        return round(os.path.getsize(get_db_path()) / (1024 * 1024), 2)
+    except OSError:
+        return 0.0
+
+
+def get_dir_size_mb(dir_path: str) -> float:
+    try:
+        total = 0
+        for path in Path(dir_path).rglob("*"):
+            if path.is_file():
+                total += path.stat().st_size
+        return round(total / (1024 * 1024), 2)
+    except OSError:
+        return 0.0
