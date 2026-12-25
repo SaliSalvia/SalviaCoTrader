@@ -25,3 +25,8 @@ release-apks/
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Phase 3 deploy artifacts & backtest outputs (never commit)
+salvia-deploy.zip
+salvia-deploy.zip.sha256
+backend/scripts/backtest_results/
