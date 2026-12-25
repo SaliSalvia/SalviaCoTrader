@@ -1,0 +1,20 @@
+diff --git a/README.md b/README.md
+index d660ccf..fa7aedd 100644
+--- a/README.md
++++ b/README.md
+@@ -104,6 +104,15 @@
+ 
+ ---
+ 
++## 🔬 فاز ۳ — اعتبارسنجی آماری و استقرار تولیدی
++
++- **بک‌تست Walk-Forward:** `python3 backend/scripts/backtest.py --db /path/to/bourse.db --out backtest_results/` — فقط با stdlib و قابل اجرا روی Termux. پنجره‌های train ۳ سال / test ۱ سال؛ تنظیم پارامتر فقط روی train. اجرای واقع‌گرایانه: ورود با open روز بعد، روز ورودِ صف‌خرید ⇒ ثبت «انجام‌نشده» (شمارش جدا)، لمس هم‌زمان حد ضرر و هدف در یک کندل ⇒ حد ضرر (محافظه‌کارانه)، کارمزد رفت‌وبرگشت ۱٫۲۵٪ + slippage قابل تنظیم. گزارش JSON + Markdown با تعداد معامله، hit rate، expectancy، profit factor، حداکثر افت سرمایه، مقایسه با شاخص کل و baseline تصادفی (≥۱۰۰ نمونه با همان نمادها و روزها) و تفکیک per horizon و per blocker. وتوهای کدال/خبر/بنیادی از OHLCV قابل بازپخش نیستند؛ این محدودیت در هر گزارش صادقانه ذکر می‌شود.
++- **کارنامهٔ صادقانه:** بازدهٔ ۵/۲۰/۶۰ روزهٔ هر پیشنهاد از پایانی همان روز معاملاتی در جدول `market_history` ارزیابی می‌شود و برخورد به هدف یا حد ضرر با تاریخ اولین برخورد ثبت می‌گردد. آمار `GET /api/v1/ledger/performance` تفکیک‌شده per action_code است؛ `BUY_CANDIDATE` هرگز با `WAIT`/`NO_DATA` مخلوط نمی‌شود و رکورد ناموفق حذف نمی‌شود.
++- **برچسب «آزمایشی»:** پیش‌فرض روشن است (`LEDGER_EXPERIMENTAL_LABEL=true`)؛ برداشتن آن فقط پس از تأیید معیارهای گام ۳٫۳ روی دادهٔ test (حداقل ۱۰۰ معامله، expectancy خالص مثبت، profit factor ≥ ۱٫۳ و برتری نسبت به baseline تصادفی) و با تصمیم صریح مالک پروژه انجام می‌شود.
++- **استقرار:** `bash make_deploy_zip.sh` بستهٔ `salvia-deploy.zip` (Dockerfile + .dockerignore + backend/، همراه sha256) می‌سازد. بعد از deploy، صحت استقرار را با `bash backend/scripts/smoke_test.sh https://api.yourdomain.ir TOKEN` بگیرید (سلامت، ۴۰۱ بدون توکن، دسترسی واقعی TSETMC/کدال، ماندگاری داده بعد از restart و گزارش مصرف دیسک).
++
++---
++
+ ## ⚖️ صداقت و محدودیت‌ها
+ 
+ > **هیچ سودی تضمین نمی‌شود.**

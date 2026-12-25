@@ -3,7 +3,7 @@ name: Assemble phases 2+3 integration branch
 # One-shot automation: merges phase 2 (origin/upgrade/phase3 = 984fd90) and
 # phase 3 (origin/automation/phase3-raw = 5ad0813, pushed from the owner's
 # upgrade-phase3.bundle) on top of main, applies the two small verified
-# patches (fixes.b64 + readme.b64 staged on automation/assemble-phase23),
+# patches (fixes.b64 + readme.diff staged on automation/assemble-phase23),
 # runs the backend test suite, verifies the resulting tree against the
 # reviewed integration tree SHA, and only then force-pushes upgrade/phase2-3
 # which is the head branch of the final pull request.
@@ -54,12 +54,11 @@ jobs:
           git fetch origin automation/assemble-phase23
           mkdir -p /tmp/payload
           git archive FETCH_HEAD .assemble | tar -x -C /tmp/payload
-          base64 -d /tmp/payload/.assemble/fixes.b64  | xz -dc > /tmp/payload/fixes.diff
-          base64 -d /tmp/payload/.assemble/readme.b64 | xz -dc > /tmp/payload/readme.diff
+          base64 -d /tmp/payload/.assemble/fixes.b64 | xz -dc > /tmp/payload/fixes.diff
           cd /tmp/payload
           sha256sum -c - <<'SHA'
           9f68f7990f86a85d26074c696827537e5e1750b49334334ef39d4f20b656d566  fixes.diff
-          6472dd7976b4804c674f916103515408a1a8fc96809e884d4dacf64ae2d6f321  readme.diff
+          6472dd7976b4804c674f916103515408a1a8fc96809e884d4dacf64ae2d6f321  .assemble/readme.diff
           SHA
 
       - name: Apply hotfix patch (package-relative STATIC_DIST_DIR + permission-safe is_dir)
@@ -70,7 +69,7 @@ jobs:
 
       - name: Apply README phase-3 section
         run: |
-          git apply /tmp/payload/readme.diff
+          git apply /tmp/payload/.assemble/readme.diff
           git add -A
           git commit -m "docs: add Phase 3 section to owner README (backtest, honest ledger, experimental label, deploy)"
 
