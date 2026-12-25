@@ -3,7 +3,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from ..db import get_disk_free_gb, list_active_lots, list_provider_health
+from ..config import get_settings
+from ..db import (
+    get_db_file_size_mb,
+    get_dir_size_mb,
+    get_disk_free_gb,
+    list_active_lots,
+    list_local_backups,
+    list_provider_health,
+)
 from ..schemas import HealthProviderDto, StopLossHealthDto, SystemHealthDto
 from ..utils import utc_now_iso
 
@@ -75,9 +83,15 @@ async def get_system_health() -> SystemHealthDto:
             )
         )
 
+    # Phase 3 disk report (Runflare 2.9 GB budget): db + rotated backups footprint
+    settings = get_settings()
+    backups = list_local_backups(settings.backup_dir)
     return SystemHealthDto(
         status="ok",
         disk_free_gb=get_disk_free_gb(),
+        db_size_mb=get_db_file_size_mb(),
+        backups_size_mb=get_dir_size_mb(settings.backup_dir),
+        local_backup_files=[str(b["name"]) for b in backups],
         providers=providers,
         stop_loss=_stop_loss_health(),
         checked_at_utc=utc_now_iso(),
