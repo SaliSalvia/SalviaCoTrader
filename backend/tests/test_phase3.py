@@ -573,6 +573,25 @@ class TestPhase3Api(_DbTestBase):
         self.assertEqual(storage["ledger_rows"], 1)
         self.assertGreaterEqual(storage["db_size_mb"], 0.0)
 
+    def test_health_reports_stable_process_started_at(self) -> None:
+        from datetime import datetime, timezone
+
+        with self._client() as client:
+            first = client.get("/api/v1/system/health").json()
+            second = client.get("/api/v1/system/health").json()
+        started = first.get("process_started_at_utc")
+        self.assertIsInstance(started, str)
+        self.assertTrue(started, "health must expose process_started_at_utc")
+        parsed = datetime.fromisoformat(started.replace("Z", "+00:00"))
+        self.assertIsNotNone(parsed.tzinfo)
+        # Process start time is in the past and close to now (same running process).
+        age = (datetime.now(timezone.utc) - parsed).total_seconds()
+        self.assertGreaterEqual(age, 0.0)
+        self.assertLess(age, 3600.0)
+        # Two health calls in the same process return the exact same start time (not 'now').
+        self.assertEqual(started, second["process_started_at_utc"])
+        self.assertNotEqual(first["checked_at_utc"], "")
+
 
 # ---------------------------------------------------------------------------
 # Disk budget: backup pruning, nightly maintenance, rotating logs
