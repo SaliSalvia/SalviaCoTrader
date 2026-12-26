@@ -1,0 +1,1010 @@
+{
+  "generated_at_utc": "2026-12-26T01:59:34.365935Z",
+  "db_path": "/tmp/sample_bourse.db",
+  "engine_version": "2.2.0",
+  "read_only": true,
+  "synthetic_disclaimer_fa": "این پایگاه داده کاملاً ساختگی است و فقط برای آزمون خط لولهٔ بک‌تست ساخته شده؛ هیچ عدد آن دادهٔ واقعی بازار نیست.",
+  "rules": {
+    "entry": "open of day t+1 after signal on day t",
+    "fee_buy_rate": 0.003712,
+    "fee_sell_and_tax_rate": 0.008788,
+    "round_trip_fee_rate": 0.0125,
+    "slippage_pct": 0.5,
+    "horizon_days": {
+      "SHORT": 5,
+      "MEDIUM": 30
+    },
+    "both_hit_same_candle": "stop assumed (conservative)",
+    "train_years": 3,
+    "test_years": 1,
+    "train_stride": 5,
+    "baseline_samples_requested": 200,
+    "seed": 42,
+    "max_symbols": 0,
+    "max_history_bars_per_eval": 260
+  },
+  "input_assumptions_fa": [
+    "بازهٔ مجاز روزانه (pMin/pMax) در بک‌تست از ±۵٪ قیمت پایانی روز قبل تقریب زده می‌شود؛ چون جدول تاریخچه فقط OHLCV دارد.",
+    "امتیاز بنیادی خنثی ۵۰ فرض شده است (تاریخچهٔ P/E نقطه‌ای در دیتابیس نیست).",
+    "جریان پول حقیقی خنثی ۵۵ فرض شده است (تاریخچهٔ حقیقی/حقوقی فقط از فاز ۲ به بعد ذخیره می‌شود).",
+    "امتیاز کلان خنثی ۵۰ و کدال «تأییدشده بدون منفی تازه» فرض شده است (کدال تاریخی نقطه‌ای ذخیره نمی‌شود).",
+    "قفل صف خرید روز ورود با تقریب «کندل تخت با گپ ≥ ۴٫۵٪» تشخیص داده می‌شود؛ دادهٔ صف تاریخی موجود نیست.",
+    "افق نگه‌داری: SHORT پنج روز معاملاتی و MEDIUM سی روز معاملاتی (میانهٔ بازهٔ ۳–۱۰ و ۱۵–۴۵ روز).",
+    "نمادهای متوقف/حذف‌شده از داده حذف نشده‌اند؛ اما دیتابیس فقط نمادهایی را دارد که در backfill_history پوشش داده شده‌اند (محدودیت پوشش داده)."
+  ],
+  "data_summary": {
+    "symbols": 5,
+    "symbol_ins_codes_sample": [
+      "990001",
+      "990002",
+      "990003",
+      "990004",
+      "990005"
+    ],
+    "trading_dates": 937,
+    "first_date": 13990106,
+    "last_date": 14041227,
+    "index_bars": 937,
+    "windows": 3,
+    "window_ranges": [
+      {
+        "train": [
+          13990106,
+          14011229
+        ],
+        "test": [
+          14020102,
+          14021228
+        ],
+        "selected_config": "rr2.0-stop8-top3"
+      },
+      {
+        "train": [
+          14000102,
+          14021228
+        ],
+        "test": [
+          14030101,
+          14031229
+        ],
+        "selected_config": "rr2.0-stop8-top3"
+      },
+      {
+        "train": [
+          14010101,
+          14031229
+        ],
+        "test": [
+          14040102,
+          14041227
+        ],
+        "selected_config": "rr2.0-stop8-top3"
+      }
+    ]
+  },
+  "warnings": [],
+  "configs": {
+    "grid": [
+      {
+        "name": "phase2-default",
+        "min_rr_after_fees": 1.5,
+        "max_stop_dist_pct": 8.0,
+        "top_n": 3
+      },
+      {
+        "name": "rr2.0-stop8-top3",
+        "min_rr_after_fees": 2.0,
+        "max_stop_dist_pct": 8.0,
+        "top_n": 3
+      },
+      {
+        "name": "rr1.5-stop6-top3",
+        "min_rr_after_fees": 1.5,
+        "max_stop_dist_pct": 6.0,
+        "top_n": 3
+      }
+    ],
+    "train_results": [
+      {
+        "window_index": 1,
+        "train_start_date": 13990106,
+        "train_end_date": 14011229,
+        "config": {
+          "name": "phase2-default",
+          "min_rr_after_fees": 1.5,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 128,
+          "trades_not_executed": 4,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 4
+          },
+          "hit_rate_pct": 93.0,
+          "avg_net_return_pct": 8.303,
+          "expectancy_pct": 8.303,
+          "profit_factor": 208.175,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 2342849.15,
+          "best_trade_pct": 14.47,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 65,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 86.2,
+            "avg_net_return_pct": 3.57,
+            "expectancy_pct": 3.57,
+            "profit_factor": 46.24,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 861.48,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 63,
+            "trades_not_executed": 3,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 3
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.186,
+            "expectancy_pct": 13.186,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 243580.7,
+            "best_trade_pct": 14.47,
+            "worst_trade_pct": 10.21
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1008,
+          "rr_below_min": 432
+        }
+      },
+      {
+        "window_index": 1,
+        "train_start_date": 13990106,
+        "train_end_date": 14011229,
+        "config": {
+          "name": "rr2.0-stop8-top3",
+          "min_rr_after_fees": 2.0,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 109,
+          "trades_not_executed": 3,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 3
+          },
+          "hit_rate_pct": 91.7,
+          "avg_net_return_pct": 8.38,
+          "expectancy_pct": 8.38,
+          "profit_factor": 179.06,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 558505.17,
+          "best_trade_pct": 14.47,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 55,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 83.6,
+            "avg_net_return_pct": 3.176,
+            "expectancy_pct": 3.176,
+            "profit_factor": 35.051,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 450.24,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 54,
+            "trades_not_executed": 2,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 2
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.681,
+            "expectancy_pct": 13.681,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 101421.09,
+            "best_trade_pct": 14.47,
+            "worst_trade_pct": 11.98
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1008,
+          "rr_below_min": 468
+        }
+      },
+      {
+        "window_index": 1,
+        "train_start_date": 13990106,
+        "train_end_date": 14011229,
+        "config": {
+          "name": "rr1.5-stop6-top3",
+          "min_rr_after_fees": 1.5,
+          "max_stop_dist_pct": 6.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 128,
+          "trades_not_executed": 4,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 4
+          },
+          "hit_rate_pct": 93.0,
+          "avg_net_return_pct": 8.303,
+          "expectancy_pct": 8.303,
+          "profit_factor": 208.175,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 2342849.15,
+          "best_trade_pct": 14.47,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 65,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 86.2,
+            "avg_net_return_pct": 3.57,
+            "expectancy_pct": 3.57,
+            "profit_factor": 46.24,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 861.48,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 63,
+            "trades_not_executed": 3,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 3
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.186,
+            "expectancy_pct": 13.186,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 243580.7,
+            "best_trade_pct": 14.47,
+            "worst_trade_pct": 10.21
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1080,
+          "rr_below_min": 432
+        }
+      },
+      {
+        "window_index": 2,
+        "train_start_date": 14000102,
+        "train_end_date": 14021228,
+        "config": {
+          "name": "phase2-default",
+          "min_rr_after_fees": 1.5,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 176,
+          "trades_not_executed": 2,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 2
+          },
+          "hit_rate_pct": 92.6,
+          "avg_net_return_pct": 8.367,
+          "expectancy_pct": 8.367,
+          "profit_factor": 199.738,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 112994852.1,
+          "best_trade_pct": 14.47,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 88,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 85.2,
+            "avg_net_return_pct": 3.542,
+            "expectancy_pct": 3.542,
+            "profit_factor": 43.062,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 1988.9,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 88,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.193,
+            "expectancy_pct": 13.193,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 5409216.88,
+            "best_trade_pct": 14.47,
+            "worst_trade_pct": 10.21
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1008,
+          "rr_below_min": 432
+        }
+      },
+      {
+        "window_index": 2,
+        "train_start_date": 14000102,
+        "train_end_date": 14021228,
+        "config": {
+          "name": "rr2.0-stop8-top3",
+          "min_rr_after_fees": 2.0,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 152,
+          "trades_not_executed": 2,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 2
+          },
+          "hit_rate_pct": 91.4,
+          "avg_net_return_pct": 8.429,
+          "expectancy_pct": 8.429,
+          "profit_factor": 173.893,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 17992830.13,
+          "best_trade_pct": 14.47,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 76,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 82.9,
+            "avg_net_return_pct": 3.195,
+            "expectancy_pct": 3.195,
+            "profit_factor": 33.767,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 969.17,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 76,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.662,
+            "expectancy_pct": 13.662,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 1682794.72,
+            "best_trade_pct": 14.47,
+            "worst_trade_pct": 11.98
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1008,
+          "rr_below_min": 468
+        }
+      },
+      {
+        "window_index": 2,
+        "train_start_date": 14000102,
+        "train_end_date": 14021228,
+        "config": {
+          "name": "rr1.5-stop6-top3",
+          "min_rr_after_fees": 1.5,
+          "max_stop_dist_pct": 6.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 176,
+          "trades_not_executed": 2,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 2
+          },
+          "hit_rate_pct": 92.6,
+          "avg_net_return_pct": 8.367,
+          "expectancy_pct": 8.367,
+          "profit_factor": 199.738,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 112994852.1,
+          "best_trade_pct": 14.47,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 88,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 85.2,
+            "avg_net_return_pct": 3.542,
+            "expectancy_pct": 3.542,
+            "profit_factor": 43.062,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 1988.9,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 88,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.193,
+            "expectancy_pct": 13.193,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 5409216.88,
+            "best_trade_pct": 14.47,
+            "worst_trade_pct": 10.21
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1080,
+          "rr_below_min": 432
+        }
+      },
+      {
+        "window_index": 3,
+        "train_start_date": 14010101,
+        "train_end_date": 14031229,
+        "config": {
+          "name": "phase2-default",
+          "min_rr_after_fees": 1.5,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 173,
+          "trades_not_executed": 3,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 3
+          },
+          "hit_rate_pct": 93.1,
+          "avg_net_return_pct": 8.35,
+          "expectancy_pct": 8.35,
+          "profit_factor": 212.192,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 86757223.49,
+          "best_trade_pct": 14.46,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 87,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 86.2,
+            "avg_net_return_pct": 3.558,
+            "expectancy_pct": 3.558,
+            "profit_factor": 46.257,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 1947.42,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 86,
+            "trades_not_executed": 2,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 2
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.198,
+            "expectancy_pct": 13.198,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 4237288.42,
+            "best_trade_pct": 14.46,
+            "worst_trade_pct": 10.22
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1008,
+          "rr_below_min": 432
+        }
+      },
+      {
+        "window_index": 3,
+        "train_start_date": 14010101,
+        "train_end_date": 14031229,
+        "config": {
+          "name": "rr2.0-stop8-top3",
+          "min_rr_after_fees": 2.0,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 149,
+          "trades_not_executed": 3,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 3
+          },
+          "hit_rate_pct": 91.9,
+          "avg_net_return_pct": 8.41,
+          "expectancy_pct": 8.41,
+          "profit_factor": 184.192,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 13813586.4,
+          "best_trade_pct": 14.46,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 75,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 84.0,
+            "avg_net_return_pct": 3.209,
+            "expectancy_pct": 3.209,
+            "profit_factor": 36.187,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 947.94,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 74,
+            "trades_not_executed": 2,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 2
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.68,
+            "expectancy_pct": 13.68,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 1318075.98,
+            "best_trade_pct": 14.46,
+            "worst_trade_pct": 11.98
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1008,
+          "rr_below_min": 468
+        }
+      },
+      {
+        "window_index": 3,
+        "train_start_date": 14010101,
+        "train_end_date": 14031229,
+        "config": {
+          "name": "rr1.5-stop6-top3",
+          "min_rr_after_fees": 1.5,
+          "max_stop_dist_pct": 6.0,
+          "top_n": 3
+        },
+        "train_metrics": {
+          "trades_executed": 173,
+          "trades_not_executed": 3,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 3
+          },
+          "hit_rate_pct": 93.1,
+          "avg_net_return_pct": 8.35,
+          "expectancy_pct": 8.35,
+          "profit_factor": 212.192,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 86757223.49,
+          "best_trade_pct": 14.46,
+          "worst_trade_pct": -0.57
+        },
+        "train_per_horizon": {
+          "SHORT": {
+            "trades_executed": 87,
+            "trades_not_executed": 1,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 1
+            },
+            "hit_rate_pct": 86.2,
+            "avg_net_return_pct": 3.558,
+            "expectancy_pct": 3.558,
+            "profit_factor": 46.257,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 1947.42,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 86,
+            "trades_not_executed": 2,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 2
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.198,
+            "expectancy_pct": 13.198,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 4237288.42,
+            "best_trade_pct": 14.46,
+            "worst_trade_pct": 10.22
+          }
+        },
+        "train_blockers": {
+          "insufficient_history": 230,
+          "no_real_target": 648,
+          "stop_too_far": 1080,
+          "rr_below_min": 432
+        }
+      }
+    ],
+    "selected_per_window": [
+      {
+        "window_index": 1,
+        "selected_config": {
+          "name": "rr2.0-stop8-top3",
+          "min_rr_after_fees": 2.0,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_start_date": 13990106,
+        "train_end_date": 14011229,
+        "test_start_date": 14020102,
+        "test_end_date": 14021228
+      },
+      {
+        "window_index": 2,
+        "selected_config": {
+          "name": "rr2.0-stop8-top3",
+          "min_rr_after_fees": 2.0,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_start_date": 14000102,
+        "train_end_date": 14021228,
+        "test_start_date": 14030101,
+        "test_end_date": 14031229
+      },
+      {
+        "window_index": 3,
+        "selected_config": {
+          "name": "rr2.0-stop8-top3",
+          "min_rr_after_fees": 2.0,
+          "max_stop_dist_pct": 8.0,
+          "top_n": 3
+        },
+        "train_start_date": 14010101,
+        "train_end_date": 14031229,
+        "test_start_date": 14040102,
+        "test_end_date": 14041227
+      }
+    ],
+    "selected_config_names": [
+      "rr2.0-stop8-top3"
+    ],
+    "selection_rule_fa": "در هر پنجره، پیکربندی با بیشترین expectancy روی دادهٔ train همان پنجره انتخاب شد، به شرط داشتن حداقل 10 معامله؛ اگر هیچ پیکربندی واجد شرایط نبود، پیکربندی با بیشترین expectancy و حداقل یک معامله و در غیر این صورت پیکربندی پیش‌فرض phase2-default انتخاب شد. دادهٔ test هر پنجره فقط یک بار با پیکربندی منتخب همان پنجره ارزیابی شد."
+  },
+  "test_results": {
+    "selected_config_names": [
+      "rr2.0-stop8-top3"
+    ],
+    "overall": {
+      "trades_executed": 726,
+      "trades_not_executed": 34,
+      "not_executed_reasons": {
+        "crosses_window_boundary": 22,
+        "incomplete_horizon": 10,
+        "no_next_bar": 2
+      },
+      "hit_rate_pct": 91.5,
+      "avg_net_return_pct": 8.349,
+      "expectancy_pct": 8.349,
+      "profit_factor": 172.525,
+      "max_drawdown_pct": 1.14,
+      "total_return_pct": 7.346368025239335e+26,
+      "best_trade_pct": 14.46,
+      "worst_trade_pct": -0.57
+    },
+    "per_horizon": {
+      "SHORT": {
+        "trades_executed": 367,
+        "trades_not_executed": 13,
+        "not_executed_reasons": {
+          "crosses_window_boundary": 9,
+          "incomplete_horizon": 3,
+          "no_next_bar": 1
+        },
+        "hit_rate_pct": 83.1,
+        "avg_net_return_pct": 3.147,
+        "expectancy_pct": 3.147,
+        "profit_factor": 33.685,
+        "max_drawdown_pct": 1.14,
+        "total_return_pct": 7878905.77,
+        "best_trade_pct": 5.74,
+        "worst_trade_pct": -0.57
+      },
+      "MEDIUM": {
+        "trades_executed": 359,
+        "trades_not_executed": 21,
+        "not_executed_reasons": {
+          "crosses_window_boundary": 13,
+          "incomplete_horizon": 7,
+          "no_next_bar": 1
+        },
+        "hit_rate_pct": 100.0,
+        "avg_net_return_pct": 13.667,
+        "expectancy_pct": 13.667,
+        "profit_factor": null,
+        "max_drawdown_pct": 0.0,
+        "total_return_pct": 9.323978483549468e+21,
+        "best_trade_pct": 14.46,
+        "worst_trade_pct": 11.98
+      }
+    },
+    "per_window": [
+      {
+        "window_index": 1,
+        "test_start_date": 14020102,
+        "test_end_date": 14021228,
+        "selected_config": "rr2.0-stop8-top3",
+        "metrics": {
+          "trades_executed": 241,
+          "trades_not_executed": 11,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 11
+          },
+          "hit_rate_pct": 91.3,
+          "avg_net_return_pct": 8.386,
+          "expectancy_pct": 8.386,
+          "profit_factor": 169.841,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 19483847180.03,
+          "best_trade_pct": 14.46,
+          "worst_trade_pct": -0.57
+        },
+        "per_horizon": {
+          "SHORT": {
+            "trades_executed": 121,
+            "trades_not_executed": 5,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 5
+            },
+            "hit_rate_pct": 82.6,
+            "avg_net_return_pct": 3.147,
+            "expectancy_pct": 3.147,
+            "profit_factor": 32.815,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 4013.25,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 120,
+            "trades_not_executed": 6,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 6
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.668,
+            "expectancy_pct": 13.668,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 473684333.38,
+            "best_trade_pct": 14.46,
+            "worst_trade_pct": 11.98
+          }
+        },
+        "index_return_pct": 20.43
+      },
+      {
+        "window_index": 2,
+        "test_start_date": 14030101,
+        "test_end_date": 14031229,
+        "selected_config": "rr2.0-stop8-top3",
+        "metrics": {
+          "trades_executed": 243,
+          "trades_not_executed": 11,
+          "not_executed_reasons": {
+            "crosses_window_boundary": 11
+          },
+          "hit_rate_pct": 91.4,
+          "avg_net_return_pct": 8.333,
+          "expectancy_pct": 8.333,
+          "profit_factor": 170.165,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 20244538331.7,
+          "best_trade_pct": 14.46,
+          "worst_trade_pct": -0.57
+        },
+        "per_horizon": {
+          "SHORT": {
+            "trades_executed": 123,
+            "trades_not_executed": 4,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 4
+            },
+            "hit_rate_pct": 82.9,
+            "avg_net_return_pct": 3.128,
+            "expectancy_pct": 3.128,
+            "profit_factor": 33.139,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 4173.47,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 120,
+            "trades_not_executed": 7,
+            "not_executed_reasons": {
+              "crosses_window_boundary": 7
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.668,
+            "expectancy_pct": 13.668,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 473726298.18,
+            "best_trade_pct": 14.46,
+            "worst_trade_pct": 11.99
+          }
+        },
+        "index_return_pct": 20.57
+      },
+      {
+        "window_index": 3,
+        "test_start_date": 14040102,
+        "test_end_date": 14041227,
+        "selected_config": "rr2.0-stop8-top3",
+        "metrics": {
+          "trades_executed": 242,
+          "trades_not_executed": 12,
+          "not_executed_reasons": {
+            "incomplete_horizon": 10,
+            "no_next_bar": 2
+          },
+          "hit_rate_pct": 91.7,
+          "avg_net_return_pct": 8.33,
+          "expectancy_pct": 8.33,
+          "profit_factor": 177.821,
+          "max_drawdown_pct": 0.57,
+          "total_return_pct": 18624734156.61,
+          "best_trade_pct": 14.46,
+          "worst_trade_pct": -0.57
+        },
+        "per_horizon": {
+          "SHORT": {
+            "trades_executed": 123,
+            "trades_not_executed": 4,
+            "not_executed_reasons": {
+              "incomplete_horizon": 3,
+              "no_next_bar": 1
+            },
+            "hit_rate_pct": 83.7,
+            "avg_net_return_pct": 3.167,
+            "expectancy_pct": 3.167,
+            "profit_factor": 35.172,
+            "max_drawdown_pct": 0.57,
+            "total_return_pct": 4382.35,
+            "best_trade_pct": 5.74,
+            "worst_trade_pct": -0.57
+          },
+          "MEDIUM": {
+            "trades_executed": 119,
+            "trades_not_executed": 8,
+            "not_executed_reasons": {
+              "incomplete_horizon": 7,
+              "no_next_bar": 1
+            },
+            "hit_rate_pct": 100.0,
+            "avg_net_return_pct": 13.666,
+            "expectancy_pct": 13.666,
+            "profit_factor": null,
+            "max_drawdown_pct": 0.0,
+            "total_return_pct": 415512849.9,
+            "best_trade_pct": 14.46,
+            "worst_trade_pct": 11.99
+          }
+        },
+        "index_return_pct": 20.43
+      }
+    ],
+    "per_blocker": {
+      "stop_too_far": 3548,
+      "no_real_target": 2284,
+      "rr_below_min": 1646
+    },
+    "index_comparison": {
+      "index_total_return_pct": 74.87,
+      "engine_total_return_pct": 7.346368025239335e+26,
+      "engine_avg_net_per_trade_pct": 8.349,
+      "engine_expectancy_percentile_vs_random": 100.0,
+      "note_fa": "مقایسهٔ شاخص: بازده شاخص کل از اولین تا آخرین روز پنجره‌های test؛ بازده موتور: مرکب‌سازی معاملات اجراشده."
+    },
+    "random_baseline": {
+      "samples": 200,
+      "trades_per_sample_total": 726,
+      "mean_expectancy_pct": 5.438,
+      "p90_expectancy_pct": 6.025,
+      "engine_expectancy_percentile": 100.0,
+      "skipped_samples": 0,
+      "seed": 42,
+      "note": "نمونه‌گیری پنجره‌به‌پنجره با همان سقف تاریخ خروج؛ هر نمونه به تعداد معاملات اجراشدهٔ موتور در همان پنجره ورود تصادفی دارد."
+    },
+    "trades_omitted_from_fixture": "760 trades omitted from this committed sample to keep the repo small; run backtest.py to regenerate the full list."
+  },
+  "experimental_label": {
+    "thresholds": {
+      "min_test_trades": 100,
+      "min_expectancy_pct": 0.0,
+      "min_profit_factor": 1.3,
+      "baseline_percentile": 90
+    },
+    "actual": {
+      "test_trades": 726,
+      "expectancy_pct": 8.349,
+      "profit_factor": 172.525,
+      "engine_expectancy_percentile_vs_random": 100.0
+    },
+    "checks": {
+      "min_test_trades": true,
+      "positive_expectancy": true,
+      "profit_factor_ge_1_3": true,
+      "beats_random_p90": true
+    },
+    "criteria_met": true,
+    "decision_fa": "همهٔ شرط‌های گام ۳.۳ روی دادهٔ test برقرار است؛ برداشتن برچسب «آزمایشی» نیازمند تأیید مالک است."
+  },
+  "limitations_fa": [
+    "بازهٔ مجاز روزانه (pMin/pMax) در بک‌تست از ±۵٪ قیمت پایانی روز قبل تقریب زده می‌شود؛ چون جدول تاریخچه فقط OHLCV دارد.",
+    "امتیاز بنیادی خنثی ۵۰ فرض شده است (تاریخچهٔ P/E نقطه‌ای در دیتابیس نیست).",
+    "جریان پول حقیقی خنثی ۵۵ فرض شده است (تاریخچهٔ حقیقی/حقوقی فقط از فاز ۲ به بعد ذخیره می‌شود).",
+    "امتیاز کلان خنثی ۵۰ و کدال «تأییدشده بدون منفی تازه» فرض شده است (کدال تاریخی نقطه‌ای ذخیره نمی‌شود).",
+    "قفل صف خرید روز ورود با تقریب «کندل تخت با گپ ≥ ۴٫۵٪» تشخیص داده می‌شود؛ دادهٔ صف تاریخی موجود نیست.",
+    "افق نگه‌داری: SHORT پنج روز معاملاتی و MEDIUM سی روز معاملاتی (میانهٔ بازهٔ ۳–۱۰ و ۱۵–۴۵ روز).",
+    "نمادهای متوقف/حذف‌شده از داده حذف نشده‌اند؛ اما دیتابیس فقط نمادهایی را دارد که در backfill_history پوشش داده شده‌اند (محدودیت پوشش داده)."
+  ]
+}
