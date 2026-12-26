@@ -9,6 +9,7 @@ import com.example.data.model.CandlePoint
 import com.example.data.model.HolderActionCode
 import com.example.data.model.HotPicksSseEvent
 import com.example.data.model.InstrumentInfo
+import com.example.data.model.LedgerActionBreakdown
 import com.example.data.model.LedgerPerformanceSummary
 import com.example.data.model.LedgerRecord
 import com.example.data.model.MarketType
@@ -32,6 +33,7 @@ import com.example.data.remote.FastApiClientFactory
 import com.example.data.remote.PortfolioResponseDto
 import com.example.data.remote.SearchInstrumentDto
 import com.example.data.remote.mapEvidenceDto
+import com.example.data.remote.mapSignalDto
 import com.example.util.BourseMath
 import com.example.util.JalaliCalendar
 import com.example.util.PersianNormalizer
@@ -624,8 +626,8 @@ class BourseRepository(
             guardrailNoteFa = buyerDto?.guardrailNoteFa,
             evidence = buyEvidence
         )
-        val holderAction = runCatching { HolderActionCode.valueOf(holderDto?.actionCode ?: "HOLD_SHORT") }
-            .getOrDefault(HolderActionCode.HOLD_SHORT)
+        val holderAction = runCatching { HolderActionCode.valueOf(holderDto?.actionCode ?: "HOLD") }
+            .getOrDefault(HolderActionCode.HOLD)
         val holderCard = com.example.data.model.HolderCard(
             isOwned = holderDto?.isOwned ?: false,
             quantity = holderDto?.quantity ?: 0L,
@@ -648,6 +650,7 @@ class BourseRepository(
             dataDateInt = dto.dataDate,
             lastPriceRial = lastPrice.takeIf { it > 0L },
             closePriceRial = dto.closePriceRial.takeIf { it > 0L },
+            signal = mapSignalDto(dto.signal),
             dataSourceLabelFa = sourceLabel
         )
     }
@@ -675,7 +678,24 @@ class BourseRepository(
                 eval20dPct = rec.eval20dReturnPct,
                 eval60dPct = rec.eval60dReturnPct,
                 benchmark20dPct = rec.benchmark20dPct,
-                evaluated = evaluatedRec
+                evaluated = evaluatedRec,
+                horizonLabelFa = horizonLabelFor(rec.horizon),
+                engineVersion = rec.engineVersion,
+                targetHit = rec.targetHit?.let { it == 1 },
+                stopHit = rec.stopHit?.let { it == 1 }
+            )
+        }
+        val byAction = dto.byAction.map { item ->
+            LedgerActionBreakdown(
+                actionCode = item.actionCode,
+                labelFa = labelForAction(item.actionCode),
+                total = item.total,
+                evaluated = item.evaluated,
+                winRatePct = item.winRatePct,
+                avg20dReturnPct = item.avg20dReturnPct,
+                median20dReturnPct = item.median20dReturnPct,
+                targetHitPct = item.targetHitPct,
+                stopHitPct = item.stopHitPct
             )
         }
         return LedgerPerformanceSummary(
@@ -693,8 +713,17 @@ class BourseRepository(
             median60dReturnPct = if (dto.evaluatedCount > 0) dto.median60dReturnPct else null,
             dataNoteFa = if (dto.totalRecommendations == 0) {
                 "هنوز توصیه‌ای در کارنامه ثبت نشده است؛ آمار فقط از رکوردهای واقعی سرور ساخته می‌شود."
-            } else null
+            } else null,
+            allRecordsCount = dto.allRecordsCount,
+            experimentalLabel = dto.experimentalLabel,
+            byAction = byAction
         )
+    }
+
+    private fun horizonLabelFor(horizon: String?): String? = when (horizon?.uppercase()) {
+        "SHORT" -> "کوتاه‌مدت"
+        "MEDIUM" -> "میان‌مدت"
+        else -> null
     }
 
     private fun labelForAction(code: String): String {
@@ -738,7 +767,7 @@ class BourseRepository(
 fun trafficLightFor(action: HolderActionCode?, locked: Boolean): TrafficLight = when {
     action == null -> TrafficLight.AMBER
     locked -> TrafficLight.RED
-    action == HolderActionCode.PARTIAL_SELL -> TrafficLight.AMBER
-    action == HolderActionCode.EXIT_FAST -> TrafficLight.RED
-    else -> TrafficLight.GREEN
+    action == HolderActionCode.EXIT_ALERT -> TrafficLight.RED
+    action == HolderActionCode.HOLD -> TrafficLight.GREEN
+    else -> TrafficLight.AMBER
 }

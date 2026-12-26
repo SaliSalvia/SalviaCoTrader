@@ -104,6 +104,46 @@
 
 ---
 
+## 🧪 بک‌تست و معیار اعتبارسنجی
+
+اسکریپت بک‌تست جدا از سرور و فقط با کتابخانهٔ استاندارد پایتون اجرا می‌شود و پایگاه داده را فقط‌خواندنی باز می‌کند:
+
+~~~bash
+python3 backend/scripts/backtest.py --db /data/bourse.db --out backend/scripts/backtest_results/
+~~~
+
+- تقسیم Walk-Forward (پیش‌فرض: ۳ سال train و ۱ سال test جابه‌جاشونده)؛ انتخاب پارامتر فقط روی train و ارزیابی test فقط یک‌بار.
+- ورود با قیمت open روز بعد از سیگنال؛ صف خرید قفل = معاملهٔ انجام‌نشده؛ کارمزد رفت‌وبرگشت ۱٫۲۵٪ + slippage ۰٫۵٪؛ لمس هم‌زمان هدف و حد ضرر در یک کندل = حد ضرر.
+- گزارش JSON و Markdown با تعداد معامله، نرخ برد، expectancy خالص، profit factor، حداکثر افت سرمایه، مقایسه با شاخص کل، baseline تصادفی (حداقل ۱۰۰ نمونه) و تفکیک per horizon و per blocker.
+- شرط برداشتن برچسب «آزمایشی» روی دادهٔ test: حداقل ۱۰۰ معامله، expectancy خالص مثبت، profit factor حداقل ۱٫۳ و بهتر از صدک ۹۰ ورود تصادفی. تصمیم نهایی با مالک پروژه است.
+
+## 🗂️ دستورهای کاربردی (Termux، هر کدام یک خط)
+
+~~~bash
+python3 -m unittest discover -s backend/tests -v
+~~~
+
+~~~bash
+python3 backend/scripts/backfill_history.py --db /data/bourse.db --days 1250
+~~~
+
+~~~bash
+bash make_deploy_zip.sh
+~~~
+
+~~~bash
+python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.ir --token "$API_TOKEN"
+~~~
+
+## 🧱 اجزای فنی تکمیلی
+
+- `backend/scripts/backtest.py` : بک‌تست Walk-Forward فقط‌خواندنی، جدا از سرور
+- `backend/scripts/make_fixture_db.py` : ساخت پایگاه دادهٔ ساختگی برای آزمون خط لولهٔ بک‌تست (اعداد آن واقعی نیست)
+- `backend/scripts/deploy_smoke_test.py` : آزمون سلامت استقرار، احراز هویت و ماندگاری داده بعد از restart
+- `make_deploy_zip.sh` : ساخت `salvia-deploy.zip` و فایل `sha256` برای آپلود در Runflare
+- کارنامه: بازده ۵/۲۰/۶۰ روزه از پایانی همان روز معاملاتی، ثبت برخورد هدف/حد ضرر، آمار جدا برای `BUY_CANDIDATE` و `WAIT/NO_DATA`
+- بودجهٔ دیسک: پشتیبان محلی حداکثر ۳ نسخه، لاگ چرخشی، گزارش مصرف دیسک در `/api/v1/system/health`
+
 ## ⚖️ صداقت و محدودیت‌ها
 
 > **هیچ سودی تضمین نمی‌شود.**

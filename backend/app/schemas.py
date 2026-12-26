@@ -1,9 +1,26 @@
-"""Pydantic schemas aligned 1:1 with System Design Document v2.1 and Android DTOs."""
+"""Pydantic schemas aligned 1:1 with Android DTOs and the Phase 2 signal contract.
+
+Phase 2 contract (step 4.1): every signal — single-symbol analysis and Hot Pick cards —
+is represented by the single `SignalContract` model below so UI and ledger read the same
+fields:
+
+    symbol, ins_code, action, horizon, data_date,
+    entry_zone_rial[2], stop_loss_rial, target_rial, rr_after_fees, position_pct,
+    reasons[] (max 3, Persian, from data), blockers[] (code + Persian message),
+    status, sample_size=null, hit_rate=null, expectancy=null, engine_version
+
+`action` is one of BUY_CANDIDATE | HOLD | EXIT_ALERT | WAIT | NO_DATA.
+Until Phase 3 completes, sample_size / hit_rate / expectancy stay null and status stays
+"EXPERIMENTAL" (the UI shows the «آزمایشی» label for every signal).
+Horizons are SHORT (3-10 trading days) and MEDIUM (15-45 trading days) only; the
+hourly horizon was removed in Phase 2 (no real hourly data exists).
+"""
 from __future__ import annotations
 
 from typing import List, Literal, Optional
 from pydantic import BaseModel, Field
 
+ENGINE_VERSION = "2.2.0"
 
 NewsTier = Literal["OFFICIAL_CODAL", "CREDIBLE_MEDIA", "UNVERIFIED_RUMOR", "CONTRADICTED"]
 ImpactDir = Literal["POSITIVE", "NEGATIVE", "NEUTRAL"]
@@ -11,8 +28,40 @@ MarketType = Literal["BOURSE", "FARABOURSE", "ETF", "FUND"]
 RiskLevel = Literal["LOW", "MEDIUM", "HIGH"]
 SafetyBadge = Literal["STRONG_CONVERGENCE", "CAUTION_BEST_AVAILABLE"]
 ProviderStatus = Literal["CONNECTED", "DELAYED", "RATE_LIMITED", "FAILED"]
-BuyerAction = Literal["BUY_NOW", "SCALE_IN", "BUY_PULLBACK", "WAIT", "AVOID"]
-HolderAction = Literal["HOLD_SHORT", "HOLD_MEDIUM", "SCALE_IN_SAFE", "PARTIAL_SELL", "EXIT_FAST"]
+BuyerAction = Literal["BUY_CANDIDATE", "WAIT", "NO_DATA"]
+HolderAction = Literal["HOLD", "EXIT_ALERT"]
+SignalAction = Literal["BUY_CANDIDATE", "HOLD", "EXIT_ALERT", "WAIT", "NO_DATA"]
+SignalHorizon = Literal["SHORT", "MEDIUM"]
+
+
+class Blocker(BaseModel):
+    """Machine-readable rejection/wait reason with a Persian explanation."""
+
+    code: str
+    message_fa: str
+
+
+class SignalContract(BaseModel):
+    """The single Phase 2 signal contract shared by analysis, Hot Picks and ledger."""
+
+    symbol: str
+    ins_code: str
+    action: SignalAction
+    horizon: SignalHorizon = "SHORT"
+    data_date: Optional[int] = None
+    entry_zone_rial: List[int] = Field(default_factory=lambda: [0, 0])
+    stop_loss_rial: Optional[int] = None
+    target_rial: Optional[int] = None
+    rr_after_fees: Optional[float] = None
+    position_pct: float = 0.0
+    reasons: List[str] = Field(default_factory=list, max_length=3)
+    blockers: List[Blocker] = Field(default_factory=list)
+    status: str = "EXPERIMENTAL"
+    sample_size: Optional[int] = None
+    hit_rate: Optional[float] = None
+    expectancy: Optional[float] = None
+    engine_version: str = ENGINE_VERSION
+    data_source: str = "tsetmc"
 
 
 class CodalEvidence(BaseModel):
@@ -55,6 +104,8 @@ class StopLossHealthDto(BaseModel):
 class SystemHealthDto(BaseModel):
     status: str = "ok"
     disk_free_gb: float = 0.0
+    # Phase 3 disk budget report: disk free/total/used %, db size, row counts, local backups.
+    storage: dict = Field(default_factory=dict)
     providers: List[HealthProviderDto] = Field(default_factory=list)
     stop_loss: StopLossHealthDto = Field(default_factory=StopLossHealthDto)
     checked_at_utc: str
@@ -200,6 +251,7 @@ class SymbolAnalysisResponse(BaseModel):
     metrics_3d: Metrics3D
     buyer_card: BuyerCard
     holder_card: HolderCard
+    signal: SignalContract
     score_breakdown: dict
     technical_indicators: dict
     generated_at_utc: str
@@ -223,17 +275,27 @@ class HotPickCardDto(BaseModel):
     action_label_fa: str
     short_reason_fa: str
     evidence: EvidenceBundle
+    signal: SignalContract
 
 
 class MarketRegimeDto(BaseModel):
-    state: str
+    """Two-condition market regime (step 4.6).
+
+    BULLISH (buying allowed) requires BOTH: TEDPIX above its EMA50 computed from
+    market_history AND breadth (share of positive active symbols) > 35%.
+    Any violation -> BEARISH_DEFENSIVE (zero buy picks). If index history is missing,
+    only breadth is used and `index_data_available=False` is reported explicitly.
+    """
+
+    state: Literal["BULLISH", "BEARISH_DEFENSIVE"] = "BEARISH_DEFENSIVE"
     title_fa: str
     summary_fa: str
-    breadth_green_pct: float = 50.0
+    breadth_green_pct: float = 0.0
+    index_above_ema50: Optional[bool] = None
+    index_data_available: bool = False
 
 
 class HotPicksHorizonsDto(BaseModel):
-    intraday_hours: List[HotPickCardDto] = Field(default_factory=list)
     short_term_days: List[HotPickCardDto] = Field(default_factory=list)
     medium_term_45d: List[HotPickCardDto] = Field(default_factory=list)
 
@@ -243,6 +305,9 @@ class HotPicksFinalResultDto(BaseModel):
     generated_at_utc: str
     market_regime: MarketRegimeDto
     horizons: HotPicksHorizonsDto
+    # Audit list of evaluated candidates that did not become BUY_CANDIDATE (WAIT/NO_DATA
+    # with blockers). Never rendered as cards; not used to fill the buy list.
+    blocked_candidates: List[SignalContract] = Field(default_factory=list)
 
 
 class LedgerRecordDto(BaseModel):
@@ -261,9 +326,39 @@ class LedgerRecordDto(BaseModel):
     eval_60d_return_pct: Optional[float] = None
     benchmark_20d_pct: Optional[float] = None
     created_at: str
+    # Phase 3 columns (idempotent migration in db.py; NULL until evaluated)
+    horizon: Optional[str] = None
+    engine_version: Optional[str] = None
+    target_hit: Optional[int] = None
+    stop_hit: Optional[int] = None
+    target_hit_date: Optional[int] = None
+    stop_hit_date: Optional[int] = None
+    evaluated_at: Optional[str] = None
+
+
+class LedgerActionBreakdown(BaseModel):
+    """Per-action_code statistics. BUY_CANDIDATE is reported separately from WAIT/NO_DATA."""
+
+    action_code: str
+    total: int = 0
+    evaluated: int = 0
+    win_rate_pct: float = 0.0
+    avg_5d_return_pct: float = 0.0
+    avg_20d_return_pct: float = 0.0
+    avg_60d_return_pct: float = 0.0
+    median_20d_return_pct: float = 0.0
+    target_hit_pct: float = 0.0
+    stop_hit_pct: float = 0.0
 
 
 class LedgerPerformanceResponse(BaseModel):
+    """Ledger statistics.
+
+    Phase 3: the top-level win rate / averages cover ONLY `BUY_CANDIDATE` rows, so WAIT and
+    NO_DATA records never pollute the win rate. `by_action` separates every action_code.
+    All numbers come from real `market_history` closes and never from fabricated values.
+    """
+
     total_recommendations: int
     evaluated_count: int
     win_rate_pct: float
@@ -275,4 +370,7 @@ class LedgerPerformanceResponse(BaseModel):
     median_60d_return_pct: float = 0.0
     tedpix_20d_benchmark_pct: float
     alpha_vs_index_pct: float
+    all_records_count: int = 0
+    experimental_label: bool = True
+    by_action: List[LedgerActionBreakdown] = Field(default_factory=list)
     records: List[LedgerRecordDto] = Field(default_factory=list)

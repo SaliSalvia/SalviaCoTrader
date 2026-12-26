@@ -345,7 +345,9 @@ class TestEntryStopLossAndHonesty(unittest.TestCase):
         from app.engines.decision import compute_orderbook_flow_score, evaluate_dual_role_analysis
         from app.engines.fundamental import FundamentalReport
         from app.engines.rumor_verifier import VerifiedNewsReport
+        from app.engines.signal_engine import SignalEvaluation
         from app.engines.technical import analyze_technicals
+        from app.schemas import Blocker, SignalContract
 
         snap = MarketSnapshot(
             ins_code="1",
@@ -361,12 +363,35 @@ class TestEntryStopLossAndHonesty(unittest.TestCase):
         bars = [_bar(14050901 + i, 3000.0 + i * 30.0) for i in range(40)]
         tech = analyze_technicals(bars)
         fund = FundamentalReport(score=60, is_codal_negative=False, has_positive_catalyst=False, summary_fa="بدون کدال", codal_url="https://codal.ir")
-        news = VerifiedNewsReport(score=58, items=[], has_unverified_only=False)
-        res = evaluate_dual_role_analysis(snap, tech, fund, news, macro_score=62, owned_lots=[])
+        news = VerifiedNewsReport(items=[], has_unverified_only=False)
+        sig = SignalContract(
+            symbol="t",
+            ins_code="1",
+            action="NO_DATA",
+            horizon="SHORT",
+            blockers=[Blocker(code="insufficient_history", message_fa="کندل کافی نیست")],
+            reasons=[],
+        )
+        sig_eval = SignalEvaluation(
+            signal=sig,
+            confluence_score=0,
+            tech_score=0,
+            fund_score=60,
+            rr_score=0,
+            flow_score=0,
+            macro_score=0,
+            technical=tech,
+            factors={},
+            codal_verified=True,
+            codal_negative_fresh=False,
+            price=4000,
+        )
+        res = evaluate_dual_role_analysis(snap, tech, fund, news, 62, [], sig_eval)
         self.assertIn("قدرت خریدار حقیقی: داده در دسترس نیست", res.buyer_card.evidence.orderbook_flow_summary)
         self.assertIn("تراز پول حقیقی: داده در دسترس نیست", res.buyer_card.evidence.orderbook_flow_summary)
         self.assertEqual(res.last_price_rial, 4000)
         self.assertEqual(res.close_price_rial, 4000)
+        self.assertEqual(res.signal.action, "NO_DATA")
 
     def test_adjustment_helpers(self) -> None:
         from app.engines.adjustment import compute_adjustment_factor, scale_candle
@@ -589,12 +614,15 @@ class TestApiPhase1(_TempDbMixin, unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         try:
             rows = conn.execute(
-                "SELECT ins_code, d_even, close, volume, adjusted FROM market_history ORDER BY ins_code, d_even"
+                "SELECT ins_code, d_even, close, volume, adjusted FROM market_history WHERE ins_code = '46348559193224090' ORDER BY ins_code, d_even"
             ).fetchall()
         finally:
             conn.close()
         self.assertEqual(rows, [("46348559193224090", 14051002, 1040.0, 2500.0, 0)])
         self.assertEqual(db.list_market_history("999"), [])
+        # Phase 2: the same job also keeps the TEDPIX index history fresh for the regime
+        index_rows = db.list_market_history("32097828799138957")
+        self.assertGreaterEqual(len(index_rows), 1)
 
     def test_candles_endpoint_reads_server_history(self) -> None:
         client, _, _, _ = self._client()

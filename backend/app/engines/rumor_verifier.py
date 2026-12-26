@@ -1,13 +1,19 @@
-"""Anti-duplicate rumor clustering & Codal cross-verification engine.
+"""Anti-duplicate rumor clustering & Codal cross-verification engine (Phase 2: veto/evidence only).
 
-Enforces Hard Guardrail #5:
-  - 10 copies of the same rumor = 1 cluster with tier UNVERIFIED_RUMOR (never a buy trigger alone).
+Phase 2 rule (step 4.5): news and rumors carry NO numeric score — they are excluded from
+the confluence formula because they cannot be backtested. Their only roles are:
+  - evidence items shown to the user (`VerifiedNewsReport.items`), and
+  - a veto: when only unverified rumors exist (`has_unverified_only=True`) the
+    deterministic filter refuses to emit BUY_CANDIDATE.
+
+Hard Guardrail #5 still holds:
+  - 10 copies of the same rumor = 1 cluster with tier UNVERIFIED_RUMOR.
   - Rumors contradicting an official Codal denial are flagged CONTRADICTED.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List
+from typing import List, Sequence
 
 from ..adapters.codal import CodalDisclosure
 from ..adapters.news import RawNewsItem
@@ -21,7 +27,6 @@ _RUMOR_KEYWORDS = ("شنیده", "شایعه", "گفته میشود", "احتم�
 
 @dataclass
 class VerifiedNewsReport:
-    score: int
     items: List[NewsRumorItem]
     has_unverified_only: bool
 
@@ -38,10 +43,13 @@ def _estimate_impact(title: str) -> str:
 
 
 def verify_and_cluster_news(
-    raw_items: List[RawNewsItem],
-    codal_disclosures: List[CodalDisclosure],
+    raw_items: Sequence[RawNewsItem],
+    codal_disclosures: Sequence[CodalDisclosure],
 ) -> VerifiedNewsReport:
-    """Cluster near-duplicate headlines and cross-check against official Codal notices."""
+    """Cluster near-duplicate headlines and cross-check against official Codal notices.
+
+    The result contains only evidence items; there is no news score by design.
+    """
     clusters: List[dict] = []
 
     for raw in raw_items:
@@ -89,15 +97,7 @@ def verify_and_cluster_news(
             )
         )
 
-    score = 58
-    has_official_positive = any(d.sentiment == "POSITIVE" for d in codal_disclosures[:3])
-    has_official_negative = any(d.sentiment == "NEGATIVE" for d in codal_disclosures[:3])
-    if has_official_positive:
-        score += 18
-    if has_official_negative:
-        score -= 16
-
-    credible_seen = has_official_positive or has_official_negative
+    credible_seen = any(d.sentiment in ("POSITIVE", "NEGATIVE") for d in codal_disclosures[:3])
     for c in clusters[:4]:
         t_norm = normalize_persian(c["title"])
         impact = _estimate_impact(c["title"])
@@ -107,14 +107,11 @@ def verify_and_cluster_news(
         if contradicted:
             tier = "CONTRADICTED"
             impact = "NEUTRAL"
-            score -= 8
         elif looks_like_rumor:
             tier = "UNVERIFIED_RUMOR"
-            # Rumors never boost score above neutral — even if copied 10 times!
         else:
             tier = "CREDIBLE_MEDIA"
             credible_seen = True
-            score += 7 if impact == "POSITIVE" else (-8 if impact == "NEGATIVE" else 0)
 
         verified_items.append(
             NewsRumorItem(
@@ -126,9 +123,7 @@ def verify_and_cluster_news(
             )
         )
 
-    score = max(20, min(95, score))
     return VerifiedNewsReport(
-        score=score,
         items=verified_items,
         has_unverified_only=(not credible_seen and len(verified_items) > 0),
     )

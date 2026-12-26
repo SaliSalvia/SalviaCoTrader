@@ -12,6 +12,8 @@ import com.example.data.model.NewsRumorItem
 import com.example.data.model.NewsSourceTier
 import com.example.data.model.SafetyBadge
 import com.example.data.model.ScanStageId
+import com.example.data.model.SignalBlockerView
+import com.example.data.model.SignalView
 import com.example.util.BourseMath
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
@@ -169,6 +171,48 @@ fun mapEvidenceDto(ev: SseEvidenceDto?, ticker: String): EvidenceBundle = Eviden
 )
 
 @JsonClass(generateAdapter = true)
+data class SseSignalBlockerDto(
+    @Json(name = "code") val code: String = "",
+    @Json(name = "message_fa") val messageFa: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class SseSignalDto(
+    @Json(name = "action") val action: String = "WAIT",
+    @Json(name = "horizon") val horizon: String = "SHORT",
+    @Json(name = "data_date") val dataDate: Int? = null,
+    @Json(name = "entry_zone_rial") val entryZoneRial: List<Long> = emptyList(),
+    @Json(name = "stop_loss_rial") val stopLossRial: Long? = null,
+    @Json(name = "target_rial") val targetRial: Long? = null,
+    @Json(name = "rr_after_fees") val rrAfterFees: Double? = null,
+    @Json(name = "position_pct") val positionPct: Double = 0.0,
+    @Json(name = "reasons") val reasons: List<String> = emptyList(),
+    @Json(name = "blockers") val blockers: List<SseSignalBlockerDto> = emptyList(),
+    @Json(name = "status") val status: String = "EXPERIMENTAL",
+    @Json(name = "engine_version") val engineVersion: String = "2.2.0",
+    @Json(name = "data_source") val dataSource: String = ""
+)
+
+fun mapSignalDto(dto: SseSignalDto?): SignalView? = dto?.let {
+    SignalView(
+        action = it.action,
+        horizon = it.horizon,
+        dataDate = it.dataDate,
+        entryLowRial = it.entryZoneRial.getOrNull(0) ?: 0L,
+        entryHighRial = it.entryZoneRial.getOrNull(1) ?: 0L,
+        stopLossRial = it.stopLossRial,
+        targetRial = it.targetRial,
+        rrAfterFees = it.rrAfterFees,
+        positionPct = it.positionPct,
+        reasons = it.reasons,
+        blockers = it.blockers.map { b -> SignalBlockerView(code = b.code, messageFa = b.messageFa) },
+        status = it.status,
+        engineVersion = it.engineVersion,
+        dataSource = it.dataSource
+    )
+}
+
+@JsonClass(generateAdapter = true)
 data class SseHotPickDto(
     @Json(name = "rank") val rank: Int = 1,
     @Json(name = "ins_code") val insCode: String = "",
@@ -176,27 +220,31 @@ data class SseHotPickDto(
     @Json(name = "company_name") val companyName: String = "",
     @Json(name = "current_price_rial") val currentPriceRial: Long = 0L,
     @Json(name = "data_date") val dataDate: Int? = null,
-    @Json(name = "confluence_score") val confluenceScore: Int = 70,
+    @Json(name = "confluence_score") val confluenceScore: Int = 0,
     @Json(name = "safety_badge") val safetyBadge: String = "",
     @Json(name = "entry_zone_rial") val entryZoneRial: List<Long> = emptyList(),
     @Json(name = "target_rial") val targetRial: Long = 0L,
     @Json(name = "net_expected_profit_pct") val netExpectedProfitPct: Double = 0.0,
     @Json(name = "stop_loss_rial") val stopLossRial: Long = 0L,
+    @Json(name = "risk_reward_ratio") val riskRewardRatio: Double = 0.0,
     @Json(name = "action_label_fa") val actionLabelFa: String = "بررسی پله‌ای",
     @Json(name = "short_reason_fa") val shortReasonFa: String = "",
-    @Json(name = "evidence") val evidence: SseEvidenceDto? = null
+    @Json(name = "evidence") val evidence: SseEvidenceDto? = null,
+    @Json(name = "signal") val signal: SseSignalDto? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class SseMarketRegimeDto(
-    @Json(name = "state") val state: String = "CAUTIOUS_SIDEWAYS",
+    @Json(name = "state") val state: String = "BEARISH_DEFENSIVE",
     @Json(name = "title_fa") val titleFa: String? = null,
-    @Json(name = "summary_fa") val summaryFa: String = "ورود فقط با رعایت پله و حد ضرر."
+    @Json(name = "summary_fa") val summaryFa: String = "رژیم بازار تدافعی است؛ پیش‌فرض سیستم صبر است.",
+    @Json(name = "breadth_green_pct") val breadthGreenPct: Double = 0.0,
+    @Json(name = "index_above_ema50") val indexAboveEma50: Boolean? = null,
+    @Json(name = "index_data_available") val indexDataAvailable: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
 data class SseHorizonsDto(
-    @Json(name = "intraday_hours") val intradayHours: List<SseHotPickDto> = emptyList(),
     @Json(name = "short_term_days") val shortTermDays: List<SseHotPickDto> = emptyList(),
     @Json(name = "medium_term_45d") val mediumTerm45d: List<SseHotPickDto> = emptyList()
 )
@@ -273,7 +321,7 @@ data class HolderCardDto(
     @Json(name = "break_even_price_rial") val breakEvenPriceRial: Long = 0L,
     @Json(name = "net_pnl_rial") val netPnlRial: Long = 0L,
     @Json(name = "net_pnl_pct") val netPnlPct: Double = 0.0,
-    @Json(name = "action_code") val actionCode: String = "HOLD_SHORT",
+    @Json(name = "action_code") val actionCode: String = "HOLD",
     @Json(name = "trailing_stop_rial") val trailingStopRial: Long = 0L,
     @Json(name = "averaging_down_locked") val averagingDownLocked: Boolean = false,
     @Json(name = "averaging_down_warning_fa") val averagingDownWarningFa: String? = null,
@@ -310,6 +358,7 @@ data class AnalysisResponseDto(
     @Json(name = "metrics_3d") val metrics3d: Metrics3DDto? = null,
     @Json(name = "buyer_card") val buyerCard: BuyerCardDto? = null,
     @Json(name = "holder_card") val holderCard: HolderCardDto? = null,
+    @Json(name = "signal") val signal: SseSignalDto? = null,
     @Json(name = "technical_indicators") val technicalIndicators: TechnicalIndicatorsDto? = null,
     @Json(name = "generated_at_utc") val generatedAtUtc: String = "",
     @Json(name = "data_sources") val dataSources: List<String> = emptyList()
@@ -362,7 +411,26 @@ data class LedgerRecordDto(
     @Json(name = "eval_20d_return_pct") val eval20dReturnPct: Double? = null,
     @Json(name = "eval_60d_return_pct") val eval60dReturnPct: Double? = null,
     @Json(name = "benchmark_20d_pct") val benchmark20dPct: Double? = null,
-    @Json(name = "created_at") val createdAt: String = ""
+    @Json(name = "created_at") val createdAt: String = "",
+    @Json(name = "horizon") val horizon: String? = null,
+    @Json(name = "engine_version") val engineVersion: String? = null,
+    @Json(name = "target_hit") val targetHit: Int? = null,
+    @Json(name = "stop_hit") val stopHit: Int? = null,
+    @Json(name = "target_hit_date") val targetHitDate: Int? = null,
+    @Json(name = "stop_hit_date") val stopHitDate: Int? = null,
+    @Json(name = "evaluated_at") val evaluatedAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class LedgerActionBreakdownDto(
+    @Json(name = "action_code") val actionCode: String = "",
+    @Json(name = "total") val total: Int = 0,
+    @Json(name = "evaluated") val evaluated: Int = 0,
+    @Json(name = "win_rate_pct") val winRatePct: Double = 0.0,
+    @Json(name = "avg_20d_return_pct") val avg20dReturnPct: Double = 0.0,
+    @Json(name = "median_20d_return_pct") val median20dReturnPct: Double = 0.0,
+    @Json(name = "target_hit_pct") val targetHitPct: Double = 0.0,
+    @Json(name = "stop_hit_pct") val stopHitPct: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -378,6 +446,9 @@ data class LedgerPerformanceDto(
     @Json(name = "median_60d_return_pct") val median60dReturnPct: Double = 0.0,
     @Json(name = "tedpix_20d_benchmark_pct") val tedpix20dBenchmarkPct: Double = 0.0,
     @Json(name = "alpha_vs_index_pct") val alphaVsIndexPct: Double = 0.0,
+    @Json(name = "all_records_count") val allRecordsCount: Int = 0,
+    @Json(name = "experimental_label") val experimentalLabel: Boolean = true,
+    @Json(name = "by_action") val byAction: List<LedgerActionBreakdownDto> = emptyList(),
     @Json(name = "records") val records: List<LedgerRecordDto> = emptyList()
 )
 
@@ -591,21 +662,25 @@ class FastApiClientFactory(
 
     private fun mapFinalResult(dto: SseFinalResultDto): HotPicksResult {
         val regimeDto = dto.marketRegime
-        val regimeState = regimeDto?.state ?: "CAUTIOUS_SIDEWAYS"
+        val regimeState = regimeDto?.state ?: "BEARISH_DEFENSIVE"
         val isNegative = regimeState.contains("BEAR", ignoreCase = true) ||
+            regimeState.contains("DEFENSIVE", ignoreCase = true) ||
             regimeState.contains("NEGATIVE", ignoreCase = true)
         val regime = MarketRegime(
             state = regimeState,
             titleFa = regimeDto?.titleFa?.takeIf { it.isNotBlank() }
-                ?: if (isNegative) "رژیم بازار: منفی / احتیاط بالا" else "رژیم بازار: متعادل متمایل به احتیاط",
-            summaryFa = regimeDto?.summaryFa ?: "ورود فقط با رعایت پله و حد ضرر.",
-            isNegative = isNegative
+                ?: if (isNegative) "رژیم بازار: تدافعی — صبر پیش‌فرض است" else "رژیم بازار: صعودی / مجاز",
+            summaryFa = regimeDto?.summaryFa
+                ?: if (isNegative) "رژیم بازار تدافعی است؛ پیش‌فرض سیستم صبر است." else "رژیم دو شرطی برقرار است.",
+            isNegative = isNegative,
+            breadthGreenPct = regimeDto?.breadthGreenPct ?: 0.0,
+            indexAboveEma50 = regimeDto?.indexAboveEma50,
+            indexDataAvailable = regimeDto?.indexDataAvailable ?: false
         )
         val horizons = dto.horizons
         return HotPicksResult(
             generatedAtEpoch = System.currentTimeMillis(),
             marketRegime = regime,
-            intradayHours = horizons?.intradayHours?.mapIndexed { idx, p -> mapPick(idx, p) }.orEmpty(),
             shortTermDays = horizons?.shortTermDays?.mapIndexed { idx, p -> mapPick(idx, p) }.orEmpty(),
             mediumTerm45d = horizons?.mediumTerm45d?.mapIndexed { idx, p -> mapPick(idx, p) }.orEmpty(),
             dataSourceLabelFa = "اسکن زنده سرور FastAPI"
@@ -639,6 +714,8 @@ class FastApiClientFactory(
             actionLabelFa = dto.actionLabelFa,
             shortReasonFa = dto.shortReasonFa,
             evidence = mapEvidenceDto(dto.evidence, dto.ticker),
+            riskRewardRatio = dto.riskRewardRatio,
+            signal = mapSignalDto(dto.signal),
             dataDateInt = dto.dataDate
         )
     }

@@ -1,7 +1,22 @@
-"""Confluence scoring, 5 Hard Guardrails, and Dual-Role Buyer/Holder decision engine.
+"""Dual-role (Buyer + Holder) decision presentation built on the Phase 2 signal engine.
 
-Exact formula (System Design Document v2.1 Section 7.2):
-  Score = 0.25*Tech + 0.25*Fund + 0.15*News + 0.10*Macro + 0.10*Flow + 0.15*RiskReward
+Phase 2 changes (steps 4.3-4.5):
+  - Confluence formula (fixed weights, sum = 1.00):
+        Score = 0.30*Tech + 0.25*Fund + 0.20*RiskReward + 0.15*Flow + 0.10*Macro
+    `news.score` is removed completely — news and rumors are evidence and veto only.
+  - Codal is removed from the fundamental score (it used to be counted twice).
+  - Numeric example: Tech=80, Fund=70, RR=60, Flow=90, Macro=50
+        => 0.30*80 + 0.25*70 + 0.20*60 + 0.15*90 + 0.10*50 = 72.0 -> 72.
+  - Buyer actions come from the deterministic filters in `signal_engine.evaluate_signal`
+    (`BUY_CANDIDATE`, `WAIT`, `NO_DATA`); holder actions are `HOLD` / `EXIT_ALERT`.
+  - Holder trailing stop is a ratchet that only moves UP, based on the stored
+    `high_water_mark_rial` (phase 1) + current ATR(14):
+        trailing = max(previous_stop, high_water_mark - 2.0*ATR)
+    Numeric example: previous_stop=900, hwm=1200, ATR=50 -> 1100; if price drops to
+    1100 the high-water mark stays 1200 and the trailing stop stays 1100 (never 900).
+  - The canonical `SignalContract` in the response is the buyer signal; for symbols in
+    the portfolio its `action` is switched to HOLD/EXIT_ALERT and its stop field shows
+    the active trailing stop.
 """
 from __future__ import annotations
 
@@ -15,6 +30,7 @@ from ..schemas import (
     EvidenceBundle,
     HolderCard,
     Metrics3D,
+    SignalContract,
     SymbolAnalysisResponse,
 )
 from ..utils import (
@@ -28,14 +44,37 @@ from ..utils import (
 )
 from .fundamental import FundamentalReport
 from .rumor_verifier import VerifiedNewsReport
+from .signal_engine import (
+    SignalEvaluation,
+    calculate_confluence_score,
+    compute_risk_reward_score,
+    compute_rr_after_fees,
+    compute_trailing_stop,
+    suggest_position_size_pct,
+)
 from .technical import TechnicalReport
+
+__all__ = [
+    "calculate_confluence_score",
+    "compute_orderbook_flow_score",
+    "compute_risk_reward_score",
+    "compute_rr_after_fees",
+    "suggest_position_size_pct",
+    "compute_trailing_stop",
+    "build_evidence_bundle",
+    "evaluate_dual_role_analysis",
+]
 
 
 def compute_orderbook_flow_score(snapshot: MarketSnapshot) -> int:
+    """Orderbook-only flow helper kept for evidence display.
+
+    NOTE: This function is NOT part of the confluence score in Phase 2. The `Flow`
+    weight (0.15) is computed from real net money flow in `signal_engine.compute_flow_score`.
+    """
     score = 55
     if snapshot.is_sell_queue_locked:
         return 15
-    # Missing client-type data stays neutral — no fabricated 1.0 buyer power
     if snapshot.buyer_power_ratio is not None:
         if snapshot.buyer_power_ratio >= 2.0:
             score += 22
@@ -51,53 +90,8 @@ def compute_orderbook_flow_score(snapshot: MarketSnapshot) -> int:
         elif snapshot.real_money_flow_billion_toman <= -10:
             score -= 16
     if snapshot.is_buy_queue_locked:
-        score -= 5  # Locked buy queue reduces execution probability
+        score -= 5
     return max(10, min(96, score))
-
-
-def compute_risk_reward_score(entry: int, target: int, stop_loss: int) -> tuple[float, int]:
-    risk = max(entry - stop_loss, 1)
-    reward = max(target - entry, 0)
-    rr = round(safe_div(float(reward), float(risk), 0.0), 2)
-    if rr >= 3.0:
-        return rr, 94
-    if rr >= 2.2:
-        return rr, 84
-    if rr >= 1.6:
-        return rr, 72
-    if rr >= 1.2:
-        return rr, 56
-    return rr, 34
-
-
-def calculate_confluence_score(
-    tech_score: int,
-    fund_score: int,
-    news_score: int,
-    macro_score: int,
-    flow_score: int,
-    rr_score: int,
-) -> int:
-    weighted = (
-        0.25 * tech_score
-        + 0.25 * fund_score
-        + 0.15 * news_score
-        + 0.10 * macro_score
-        + 0.10 * flow_score
-        + 0.15 * rr_score
-    )
-    return max(0, min(100, int(round(weighted))))
-
-
-def suggest_position_size_pct(entry: int, stop_loss: int, max_risk_pct: float = 1.0) -> float:
-    """Volatility-based position sizing so a single stop-loss costs at most `max_risk_pct` of capital."""
-    if entry <= 0 or stop_loss >= entry:
-        return 0.0
-    stop_dist_pct = ((entry - stop_loss) / float(entry)) * 100.0
-    if stop_dist_pct <= 0.5:
-        return 10.0
-    raw = (max_risk_pct / stop_dist_pct) * 100.0
-    return round(min(25.0, max(3.0, raw)), 1)
 
 
 def build_evidence_bundle(
@@ -105,6 +99,7 @@ def build_evidence_bundle(
     tech: TechnicalReport,
     fund: FundamentalReport,
     news: VerifiedNewsReport,
+    stop_loss_rial: Optional[int] = None,
 ) -> EvidenceBundle:
     flow_bits = [
         (
@@ -119,7 +114,7 @@ def build_evidence_bundle(
         ),
     ]
     if not snapshot.queue_status_known:
-        flow_bits.append("وضعیت صف خرید/فروش از این منبع قابل تشخیص نیست")
+        flow_bits.append("وضعیت صف خرید/فروش از منبع BrsApi قابل تشخیص نیست (محدودیت صریح)")
     elif snapshot.is_buy_queue_locked:
         flow_bits.append("قفل در صف خرید")
     elif snapshot.is_sell_queue_locked:
@@ -127,14 +122,15 @@ def build_evidence_bundle(
     else:
         flow_bits.append("بدون قفل صف")
 
+    stop_level = stop_loss_rial if stop_loss_rial and stop_loss_rial > 0 else tech.atr_stop_loss_rial
     invalidation = (
-        f"در صورت شکست حد ضرر {format_rial_fa(tech.atr_stop_loss_rial)} ریال با حجم بالا "
+        f"در صورت شکست حد ضرر {format_rial_fa(stop_level)} ریال با حجم بالا "
         f"یا خروج سنگین پول حقیقی، سناریوی خرید باطل است."
     )
     if tech.is_downtrend or fund.is_codal_negative:
         invalidation = (
             f"هشدار ضدضرر: میانگین‌کم‌کردن در این وضعیت قفل است. تنها تثبیت بالای "
-            f"{format_rial_fa(int(round(tech.ema_20)))} ریال همراه با بهبود گزارش کدال ریسک را کاهش می‌دهد."
+            f"{format_rial_fa(int(round(tech.ema_20)))} ریال همراه با بهبود وضعیت ریسک را کاهش می‌دهد."
         )
 
     return EvidenceBundle(
@@ -153,84 +149,72 @@ def evaluate_dual_role_analysis(
     news: VerifiedNewsReport,
     macro_score: int,
     owned_lots: List[Dict],
+    signal_eval: SignalEvaluation,
 ) -> SymbolAnalysisResponse:
+    """Build the dual-role cards and canonical signal contract from a SignalEvaluation."""
     settings = get_settings()
-    # Live entry/alert price is the last trade; daily technical levels use closing bars.
-    price = snapshot.last_price_rial if snapshot.last_price_rial > 0 else max(snapshot.close_price_rial, 1)
-    volume_ratio = snapshot.volume_ratio if snapshot.volume_ratio is not None else tech.volume_ratio_20d
-    flow_score = compute_orderbook_flow_score(snapshot)
-    rr_ratio, rr_score = compute_risk_reward_score(price, tech.resistance_rial, tech.atr_stop_loss_rial)
-    confluence = calculate_confluence_score(
-        tech.score, fund.score, news.score, macro_score, flow_score, rr_score
-    )
+    price = int(signal_eval.price)
+    buyer_signal = signal_eval.signal
+    confluence = signal_eval.confluence_score
+    codal_negative = signal_eval.codal_negative_fresh
 
-    risk_level = (
-        "HIGH"
-        if (snapshot.is_halted or snapshot.is_sell_queue_locked or tech.is_downtrend or confluence < 60)
-        else ("LOW" if (confluence >= 80 and not fund.is_codal_negative) else "MEDIUM")
-    )
-    evidence = build_evidence_bundle(snapshot, tech, fund, news)
-
-    # ---------------- Buyer Role with 5 Hard Guardrails ----------------
-    gross_upside_pct = safe_div((tech.resistance_rial - price) * 100.0, float(price), 0.0)
-    net_upside = net_expected_profit_pct(price, tech.resistance_rial, settings.round_trip_commission_rate)
-    guardrail_note: Optional[str] = None
-
-    if snapshot.is_halted or snapshot.is_sell_queue_locked:
-        buyer_action = "AVOID"
-        guardrail_note = "قانون ایمنی نقدشوندگی: نماد متوقف یا قفل در صف فروش است؛ ورود ممنوع."
-    elif tech.is_downtrend and fund.is_codal_negative:
-        buyer_action = "AVOID"
-        guardrail_note = "قانون ضدضرر: روند نزولی همزمان با گزارش منفی کدال؛ ورود مسدود شد."
-    elif gross_upside_pct < settings.min_safe_gross_upside_pct:
-        buyer_action = "WAIT"
-        guardrail_note = (
-            f"قانون کارمزد و سربه‌سر: فاصله تا مقاومت ({gross_upside_pct:.1f}٪) کمتر از ۲.۸٪ است؛ "
-            "پس از کسر ۱.۲۵٪ کارمزد سود امن باقی نمی‌ماند."
-        )
-    elif news.has_unverified_only and confluence < 82:
-        buyer_action = "WAIT"
-        guardrail_note = "قانون اعتبارسنجی خبر: شایعه تاییدنشده به‌تنهایی مجوز خرید نمی‌دهد."
-    elif confluence >= 84 and volume_ratio >= 1.7 and not snapshot.is_buy_queue_locked and rr_ratio >= 1.8:
-        buyer_action = "BUY_NOW"
-    elif confluence >= settings.safe_confluence_threshold and rr_ratio >= 1.5:
-        buyer_action = "SCALE_IN"
-    elif confluence >= 68:
-        buyer_action = "BUY_PULLBACK"
+    if buyer_signal.action == "NO_DATA":
+        risk_level = "HIGH"
+    elif (
+        snapshot.is_halted
+        or snapshot.is_sell_queue_locked
+        or tech.is_downtrend
+        or (confluence > 0 and confluence < 60)
+    ):
+        risk_level = "HIGH"
+    elif buyer_signal.action == "BUY_CANDIDATE" and confluence >= 80 and not codal_negative:
+        risk_level = "LOW"
     else:
-        buyer_action = "WAIT"
-        guardrail_note = "امتیاز هم‌گرایی زیر حد نصاب امن ۷۵ است؛ پیش‌فرض سیستم «صبر» است."
+        risk_level = "MEDIUM"
 
-    pos_size = 0.0 if buyer_action in ("WAIT", "AVOID") else suggest_position_size_pct(
-        price, tech.atr_stop_loss_rial, settings.max_risk_per_trade_pct
+    evidence = build_evidence_bundle(snapshot, tech, fund, news, buyer_signal.stop_loss_rial)
+
+    # ---------------- Buyer Role (deterministic-filter outcome) ----------------
+    blockers_text = "؛ ".join(b.message_fa for b in buyer_signal.blockers)
+    if buyer_signal.action == "BUY_CANDIDATE":
+        buyer_rationale = "کاندیدای خرید: هر ۷ فیلتر قطعی عبور کرد. " + "؛ ".join(buyer_signal.reasons[:2])
+        guardrail_note: Optional[str] = None
+    elif buyer_signal.action == "NO_DATA":
+        buyer_rationale = "داده کافی یا تازه برای ساخت سیگنال وجود ندارد؛ هیچ عدد قیمتی حدس زده نمی‌شود."
+        guardrail_note = blockers_text or None
+    else:
+        buyer_rationale = (
+            "دست نگه دار (صبر): شرایط ورود امن فراهم نیست؛ "
+            "لیست خرید به‌زور پر نمی‌شود."
+        )
+        guardrail_note = blockers_text or None
+
+    target_rial = int(buyer_signal.target_rial or 0)
+    stop_rial = int(buyer_signal.stop_loss_rial or 0)
+    rr_after = float(buyer_signal.rr_after_fees or 0.0)
+    net_upside = (
+        net_expected_profit_pct(price, target_rial, settings.round_trip_commission_rate)
+        if target_rial > price
+        else 0.0
     )
-    entry_low = int(round(price * 0.985))
-    entry_high = int(round(price * 1.007))
-
-    buyer_rationale_map = {
-        "BUY_NOW": "هم‌گرایی قوی تکنیکال، بنیادی کدال و جریان پول حقیقی با نسبت ریسک/ریوارد مناسب.",
-        "SCALE_IN": "شرایط ورود تایید شده؛ خرید در دو پله ریسک نوسانات روزانه را کاهش می‌دهد.",
-        "BUY_PULLBACK": "سهم ارزنده است اما در نقطه فعلی بهتر است روی اصلاح قیمتی کمین کنید.",
-        "WAIT": "در قیمت فعلی حاشیه امن پس از کارمزد ۱.۲۵٪ کافی نیست؛ صبر تا تایید شواهد توصیه می‌شود.",
-        "AVOID": "ریسک افت یا عدم نقدشوندگی بالاست؛ حفظ اصل سرمایه اولویت مطلق دارد.",
-    }
+    entry_zone = list(buyer_signal.entry_zone_rial) if len(buyer_signal.entry_zone_rial) == 2 else [0, 0]
 
     buyer_card = BuyerCard(
-        action_code=buyer_action,
-        entry_zone_rial=[entry_low, entry_high],
-        step1_pct=60 if buyer_action == "BUY_NOW" else 40,
-        step2_pct=40 if buyer_action == "BUY_NOW" else 60,
-        stop_loss_rial=tech.atr_stop_loss_rial,
-        target_rial=tech.resistance_rial,
+        action_code=buyer_signal.action,
+        entry_zone_rial=entry_zone,
+        step1_pct=60 if buyer_signal.action == "BUY_CANDIDATE" else 40,
+        step2_pct=40 if buyer_signal.action == "BUY_CANDIDATE" else 60,
+        stop_loss_rial=stop_rial,
+        target_rial=target_rial,
         net_expected_profit_pct=net_upside,
-        risk_reward_ratio=rr_ratio,
-        suggested_position_pct=pos_size,
-        rationale_fa=buyer_rationale_map[buyer_action],
+        risk_reward_ratio=rr_after,
+        suggested_position_pct=float(buyer_signal.position_pct),
+        rationale_fa=buyer_rationale,
         guardrail_note_fa=guardrail_note,
         evidence=evidence,
     )
 
-    # ---------------- Holder Role (with Hard Averaging-Down Lock) ----------------
+    # ---------------- Holder Role (per-lot hard guardrails + ratchet trailing) ----------------
     total_qty = sum(int(lot["quantity"]) for lot in owned_lots)
     is_owned = total_qty > 0
     avg_buy = (
@@ -239,11 +223,43 @@ def evaluate_dual_role_analysis(
         else price
     )
     b_even = break_even_price_rial(avg_buy, settings.round_trip_commission_rate)
-    pnl_r = net_pnl_rial(total_qty, avg_buy, price, settings.buy_commission_rate, settings.sell_commission_and_tax_rate) if is_owned else 0
-    pnl_p = round(net_pnl_pct(avg_buy, price, settings.buy_commission_rate, settings.sell_commission_and_tax_rate), 2) if is_owned else 0.0
+    pnl_r = (
+        net_pnl_rial(
+            total_qty, avg_buy, price, settings.buy_commission_rate, settings.sell_commission_and_tax_rate
+        )
+        if is_owned
+        else 0
+    )
+    pnl_p = (
+        round(
+            net_pnl_pct(
+                avg_buy, price, settings.buy_commission_rate, settings.sell_commission_and_tax_rate
+            ),
+            2,
+        )
+        if is_owned
+        else 0.0
+    )
 
-    # Hard Guardrail #3
-    avg_down_locked = pnl_p < -1.0 and (tech.is_downtrend or fund.is_codal_negative)
+    stored_stops = [
+        int(lot["stop_loss_rial"]) for lot in owned_lots if lot.get("stop_loss_rial") is not None
+    ]
+    stored_hwms = [
+        int(lot["high_water_mark_rial"])
+        for lot in owned_lots
+        if lot.get("high_water_mark_rial") is not None
+    ]
+    previous_stop = max(stored_stops) if stored_stops else (None if is_owned else tech.atr_stop_loss_rial)
+    high_water = max(stored_hwms + [price]) if stored_hwms else (price if is_owned else None)
+    trailing_stop = compute_trailing_stop(
+        previous_stop_rial=previous_stop,
+        high_water_mark_rial=high_water,
+        current_price_rial=price,
+        atr_14=float(tech.atr_14),
+        atr_multiple=float(settings.trailing_atr_multiple),
+    )
+
+    avg_down_locked = pnl_p < -1.0 and (tech.is_downtrend or codal_negative)
     avg_down_warning = (
         "⛔ قفل ضدضرر فعال: به دلیل روند نزولی یا گزارش ضعیف کدال، میانگین‌کم‌کردن در ضرر قفل شده است. "
         "فقط در پولبک به فکر سبک‌سازی یا خروج منضبط باشید."
@@ -251,24 +267,18 @@ def evaluate_dual_role_analysis(
         else None
     )
 
-    if price <= tech.atr_stop_loss_rial or (tech.is_downtrend and fund.is_codal_negative) or avg_down_locked:
-        holder_action = "EXIT_FAST"
-    elif pnl_p >= 10.0 and gross_upside_pct < 4.5:
-        holder_action = "PARTIAL_SELL"
-    elif confluence >= 82 and not tech.is_downtrend and pnl_p >= 2.0:
-        holder_action = "HOLD_MEDIUM"
-    elif confluence >= settings.safe_confluence_threshold and not tech.is_downtrend:
-        holder_action = "HOLD_SHORT"
-    else:
-        holder_action = "PARTIAL_SELL"
-
-    trailing_stop = max(tech.atr_stop_loss_rial, b_even if pnl_p > 6.0 else tech.atr_stop_loss_rial)
+    hit_stored_stop = any(int(stop) >= price for stop in stored_stops)
+    should_exit = (
+        hit_stored_stop
+        or price <= trailing_stop
+        or avg_down_locked
+        or (tech.is_downtrend and codal_negative)
+        or snapshot.is_sell_queue_locked
+    )
+    holder_action = "EXIT_ALERT" if should_exit else "HOLD"
     holder_rationale_map = {
-        "HOLD_MEDIUM": "روند صعودی و بنیادی کدال حامی سهم است؛ با رعایت حد ضرر متحرک نگهداری کنید.",
-        "HOLD_SHORT": "جریان پول مثبت است؛ تا زمانی که حمایت حفظ شود نگهداری بلامانع است.",
-        "SCALE_IN_SAFE": "موقعیت در سود و روند تاییدشده است؛ افزودن پله‌ای مجاز است.",
-        "PARTIAL_SELL": "قیمت نزدیک مقاومت است؛ سیو سود پله‌ای (۳۰ تا ۵۰٪) توصیه می‌شود.",
-        "EXIT_FAST": "ساختار تکنیکال یا بنیادی تضعیف شده؛ برای جلوگیری از ضرر بیشتر خروج سریع اولویت دارد.",
+        "HOLD": "با رعایت حد ضرر متحرک (ratchet فقط رو به بالا) و بدون میانگین‌کم‌کردن در ضرر، نگهداری کنید.",
+        "EXIT_ALERT": "قیمت به حد ضرر رسیده یا ساختار تکنیکال/بنیادی تضعیف شده؛ خروج منضبط اولویت دارد.",
     }
 
     holder_card = HolderCard(
@@ -286,11 +296,34 @@ def evaluate_dual_role_analysis(
         evidence=evidence,
     )
 
+    # Canonical signal: buyer-side by default; for owned symbols it reflects the
+    # holder role (HOLD / EXIT_ALERT) with the active trailing stop.
+    final_signal: SignalContract = buyer_signal
+    if is_owned:
+        holder_reasons = [holder_rationale_map[holder_action]] + [
+            r for r in buyer_signal.reasons if r != holder_rationale_map[holder_action]
+        ][:2]
+        final_signal = buyer_signal.model_copy(
+            update={
+                "action": holder_action,
+                "stop_loss_rial": trailing_stop,
+                "position_pct": 0.0,
+                "reasons": holder_reasons[:3],
+            }
+        )
+
+    codal_source = "codal" if signal_eval.codal_verified else "codal_unverified"
+    data_sources = [snapshot.source_used, codal_source, "rss_cluster"]
+    if not snapshot.queue_status_known:
+        data_sources.append("queue_status_unknown:brsapi_limitation")
+
     return SymbolAnalysisResponse(
         ins_code=snapshot.ins_code,
         ticker=snapshot.ticker,
         company_name=snapshot.company_name,
-        market_type=snapshot.market_type if snapshot.market_type in ("BOURSE", "FARABOURSE", "ETF", "FUND") else "BOURSE",
+        market_type=(
+            snapshot.market_type if snapshot.market_type in ("BOURSE", "FARABOURSE", "ETF", "FUND") else "BOURSE"
+        ),
         current_price_rial=price,
         last_price_rial=snapshot.last_price_rial,
         close_price_rial=snapshot.close_price_rial,
@@ -304,13 +337,13 @@ def evaluate_dual_role_analysis(
         ),
         buyer_card=buyer_card,
         holder_card=holder_card,
+        signal=final_signal,
         score_breakdown={
-            "technical_25": tech.score,
-            "fundamental_codal_25": fund.score,
-            "verified_news_15": news.score,
-            "macro_commodity_10": macro_score,
-            "orderbook_flow_10": flow_score,
-            "risk_reward_15": rr_score,
+            "technical_30": signal_eval.tech_score,
+            "fundamental_25": signal_eval.fund_score,
+            "risk_reward_20": signal_eval.rr_score,
+            "flow_15": signal_eval.flow_score,
+            "macro_10": signal_eval.macro_score,
         },
         technical_indicators={
             "rsi_14": tech.rsi_14,
@@ -325,7 +358,11 @@ def evaluate_dual_role_analysis(
             "support_rial": tech.support_rial,
             "resistance_rial": tech.resistance_rial,
             "atr_stop_loss_rial": tech.atr_stop_loss_rial,
+            "high_20d": tech.high_20d,
+            "breakout_20d": tech.breakout_20d,
+            "is_squeeze": tech.is_squeeze,
+            "return_20d_pct": tech.return_20d_pct,
         },
         generated_at_utc=utc_now_iso(),
-        data_sources=[snapshot.source_used, "codal", "rss_cluster"],
+        data_sources=data_sources,
     )

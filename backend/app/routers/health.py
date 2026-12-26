@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from ..db import get_disk_free_gb, list_active_lots, list_provider_health
+from ..db import get_disk_free_gb, get_storage_report, list_active_lots, list_provider_health
 from ..schemas import HealthProviderDto, StopLossHealthDto, SystemHealthDto
 from ..utils import utc_now_iso
 
@@ -78,6 +78,7 @@ async def get_system_health() -> SystemHealthDto:
     return SystemHealthDto(
         status="ok",
         disk_free_gb=get_disk_free_gb(),
+        storage=get_storage_report(),
         providers=providers,
         stop_loss=_stop_loss_health(),
         checked_at_utc=utc_now_iso(),

@@ -1,6 +1,6 @@
 {
   "name": "اینیکی واسه باباعه",
-  "description": "دستیار هوشمند ضدضرر، تحلیل‌گر موازی و یابنده زنده پیشنهادات ۳ افقی بازار بورس ایران",
+  "description": "دستیار هوشمند ضدضرر، تحلیل‌گر موازی و یابنده زنده پیشنهادات ۲ افقی بازار بورس ایران",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

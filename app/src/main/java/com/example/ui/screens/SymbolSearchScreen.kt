@@ -464,9 +464,9 @@ fun SymbolSearchScreen(
         item(key = "buyer_role_card") {
             val buyer = analysis.buyerCard
             val buyerColor = when (buyer.actionCode) {
-                BuyerActionCode.BUY_NOW, BuyerActionCode.SCALE_IN -> EmeraldAccent
-                BuyerActionCode.BUY_PULLBACK, BuyerActionCode.WAIT -> GoldAccent
-                BuyerActionCode.AVOID -> RoseAccent
+                BuyerActionCode.BUY_CANDIDATE -> EmeraldAccent
+                BuyerActionCode.WAIT -> GoldAccent
+                BuyerActionCode.NO_DATA -> TextMuted
             }
             Glass3DCard(
                 rimColor = buyerColor,
@@ -513,6 +513,64 @@ fun SymbolSearchScreen(
                     color = TextSecondary
                 )
 
+                val signal = analysis.signal
+                if (signal != null && signal.blockers.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        color = GoldContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.5f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "دلایل صبر / بازدارنده‌ها:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = GoldBright,
+                                fontWeight = FontWeight.Bold
+                            )
+                            signal.blockers.forEach { blocker ->
+                                Text(
+                                    text = "• ${blocker.messageFa}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (signal != null && signal.reasons.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "دلایل سیگنال:",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CyanBright,
+                            fontWeight = FontWeight.Bold
+                        )
+                        signal.reasons.forEach { reason ->
+                            Text(
+                                text = "• $reason",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                if (signal != null && signal.rrAfterFees != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "نسبت ریوارد به ریسک پس از کارمزد: ${PersianNormalizer.toPersianDigits("%.2f".format(java.util.Locale.US, signal.rrAfterFees))}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CyanBright,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
                 if (buyer.guardrailNoteFa != null) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Surface(
@@ -540,16 +598,18 @@ fun SymbolSearchScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                if (buyer.stopLossRial > 0L && buyer.targetRial > 0L) {
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                RiskRewardRangeBar(
-                    stopLossRial = buyer.stopLossRial,
-                    currentPriceRial = inst.currentPriceRial,
-                    targetRial = buyer.targetRial,
-                    unit = unit
-                )
+                    RiskRewardRangeBar(
+                        stopLossRial = buyer.stopLossRial,
+                        currentPriceRial = inst.currentPriceRial,
+                        targetRial = buyer.targetRial,
+                        unit = unit
+                    )
 
-                Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -589,9 +649,8 @@ fun SymbolSearchScreen(
         item(key = "holder_role_card") {
             val holder = analysis.holderCard
             val holderColor = when (holder.actionCode) {
-                HolderActionCode.HOLD_MEDIUM, HolderActionCode.HOLD_SHORT, HolderActionCode.SCALE_IN_SAFE -> EmeraldAccent
-                HolderActionCode.PARTIAL_SELL -> GoldAccent
-                HolderActionCode.EXIT_FAST -> RoseAccent
+                HolderActionCode.HOLD -> EmeraldAccent
+                HolderActionCode.EXIT_ALERT -> RoseAccent
             }
 
             Glass3DCard(

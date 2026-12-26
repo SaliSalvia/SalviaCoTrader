@@ -153,12 +153,16 @@ fun LedgerAndHealthScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     StatusPillBadge(
-                        text = "آزمایشی — تا اتمام اعتبارسنجی آماری",
-                        accentColor = GoldAccent
+                        text = if (ledger.experimentalLabel) {
+                            "آزمایشی — تا اتمام اعتبارسنجی آماری"
+                        } else {
+                            "اعتبارسنجی آماری تأییدشده — طبق تأیید مالک"
+                        },
+                        accentColor = if (ledger.experimentalLabel) GoldAccent else EmeraldAccent
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "منبع داده: سرور FastAPI (رکوردهای واقعی recommendation_ledger) • کل توصیه‌ها: ${PersianNormalizer.toPersianDigits(ledger.totalRecommendations.toString())} • ارزیابی‌شده: ${PersianNormalizer.toPersianDigits(ledger.evaluatedCount.toString())}",
+                        text = "منبع داده: سرور FastAPI (رکوردهای واقعی recommendation_ledger) • توصیه‌های خرید: ${PersianNormalizer.toPersianDigits(ledger.totalRecommendations.toString())} • ارزیابی‌شده: ${PersianNormalizer.toPersianDigits(ledger.evaluatedCount.toString())} • کل رکوردها: ${PersianNormalizer.toPersianDigits(ledger.allRecordsCount.toString())}",
                         style = MaterialTheme.typography.labelSmall,
                         color = CyanBright
                     )
@@ -253,6 +257,62 @@ fun LedgerAndHealthScreen(
                 }
             }
 
+            if (ledger.byAction.isNotEmpty()) {
+                item(key = "ledger_by_action_card") {
+                    Glass3DCard(rimColor = CyanBright.copy(alpha = 0.5f)) {
+                        Text(
+                            text = "تفکیک کارنامه بر اساس نوع توصیه",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "نرخ موفقیت و میانگین بازده بالا فقط از پیشنهادهای خرید (BUY_CANDIDATE) ساخته می‌شود؛ صبر و «داده کافی نیست» جداگانه گزارش می‌شوند.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        ledger.byAction.forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.labelFa,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "کل ${PersianNormalizer.toPersianDigits(item.total.toString())} • ارزیابی‌شده ${PersianNormalizer.toPersianDigits(item.evaluated.toString())} • لمس هدف ${CurrencyFormatter.formatPercent(item.targetHitPct, false)} • لمس حد ضرر ${CurrencyFormatter.formatPercent(item.stopHitPct, false)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextMuted
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "برد ${CurrencyFormatter.formatPercent(item.winRatePct, false)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = EmeraldAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "میانگین ۲۰ روزه ${CurrencyFormatter.formatPercent(item.avg20dReturnPct)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = pnlColor(item.avg20dReturnPct)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (ledger.records.isEmpty()) {
                 item(key = "ledger_empty_card") {
                     Glass3DCard(rimColor = GoldAccent.copy(alpha = 0.5f)) {
@@ -287,7 +347,8 @@ fun LedgerAndHealthScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "${rec.sourceLabelFa} • ثبت در ${rec.dateJalali}",
+                                text = "${rec.sourceLabelFa}${rec.horizonLabelFa?.let { " • افق $it" } ?: ""} • ثبت در ${rec.dateJalali}" +
+                                    (rec.engineVersion?.let { " • موتور $it" } ?: ""),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextMuted
                             )
@@ -320,6 +381,23 @@ fun LedgerAndHealthScreen(
                             valueColor = pnlColor(rec.eval60dPct ?: 0.0),
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                    if (rec.targetHit == true || rec.stopHit == true) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (rec.targetHit == true) {
+                                StatusPillBadge(
+                                    text = "هدف لمس شد",
+                                    accentColor = EmeraldAccent
+                                )
+                            }
+                            if (rec.stopHit == true) {
+                                StatusPillBadge(
+                                    text = "حد ضرر لمس شد",
+                                    accentColor = RoseAccent
+                                )
+                            }
+                        }
                     }
                     if (!rec.evaluated) {
                         Spacer(modifier = Modifier.height(6.dp))

@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 from typing import List
 
 
@@ -52,8 +53,25 @@ class Settings:
 
     # Storage (Runflare persistent volume at /data)
     db_path: str = field(default_factory=lambda: os.getenv("DB_PATH", "/data/bourse.db"))
-    static_dist_dir: str = field(default_factory=lambda: os.getenv("STATIC_DIST_DIR", "/app/static"))
+    # Optional SPA bundle. Default resolves next to the package root (backend/static
+    # locally, /app/static inside Docker where backend/app is copied to /app/app) instead
+    # of a hardcoded /app/static, so hosts with an unrelated /app folder never break.
+    static_dist_dir: str = field(
+        default_factory=lambda: os.getenv("STATIC_DIST_DIR", "").strip()
+        or str(Path(__file__).resolve().parent.parent / "static")
+    )
     news_retention_days: int = field(default_factory=lambda: _env_int("NEWS_RETENTION_DAYS", 60))
+    # Phase 3 disk budget: rotated local backups (max 3) and rotating logs.
+    backup_dir: str = field(default_factory=lambda: os.getenv("BACKUP_DIR", "/data/backups"))
+    backup_max_local: int = field(default_factory=lambda: _env_int("LOCAL_BACKUP_MAX_FILES", 3))
+    log_dir: str = field(default_factory=lambda: os.getenv("LOG_DIR", "/data/logs"))
+    log_max_mb: int = field(default_factory=lambda: _env_int("LOG_MAX_MB", 5))
+    log_backup_count: int = field(default_factory=lambda: _env_int("LOG_BACKUP_COUNT", 3))
+    # Phase 3 experimental label: ON by default. Turning it off is the owner's explicit
+    # decision after the step 3.3 test criteria are met — never automatic.
+    ledger_experimental_label: bool = field(
+        default_factory=lambda: _env_bool("LEDGER_EXPERIMENTAL_LABEL", True)
+    )
 
     # CORS: explicit origin list only (no wildcard/regex).
     cors_origins: List[str] = field(
@@ -76,6 +94,13 @@ class Settings:
     min_safe_gross_upside_pct: float = 2.8
     safe_confluence_threshold: int = 75
     max_risk_per_trade_pct: float = 1.0
+
+    # Phase 2 deterministic signal filters (configurable via env)
+    min_value_rial: int = field(default_factory=lambda: _env_int("MIN_VALUE_RIAL", 5_000_000_000))
+    max_stop_dist_pct: float = field(default_factory=lambda: _env_float("MAX_STOP_DIST_PCT", 8.0))
+    min_history_candles: int = 120
+    min_rr_after_fees: float = 1.5
+    trailing_atr_multiple: float = 2.0
 
     # Tehran market calendar (all configurable; verify official exchange hours before deploy)
     tehran_tz: str = field(default_factory=lambda: os.getenv("TEHRAN_TZ", "Asia/Tehran"))
