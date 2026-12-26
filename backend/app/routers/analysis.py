@@ -181,6 +181,8 @@ async def analyze_symbol(
             else response.current_price_rial,
             "stop_loss_rial": stop_for_ledger,
             "target_rial": target_for_ledger,
+            "horizon": response.signal.horizon,
+            "engine_version": response.signal.engine_version,
             "created_at": utc_now_iso(),
         }
     )

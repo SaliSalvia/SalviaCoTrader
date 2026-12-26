@@ -97,7 +97,14 @@ CREATE TABLE IF NOT EXISTS recommendation_ledger (
     eval_20d_return_pct REAL,
     eval_60d_return_pct REAL,
     benchmark_20d_pct REAL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    horizon TEXT,
+    engine_version TEXT,
+    target_hit INTEGER,
+    stop_hit INTEGER,
+    target_hit_date INTEGER,
+    stop_hit_date INTEGER,
+    evaluated_at TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_ledger_created_at ON recommendation_ledger(created_at DESC);
@@ -199,6 +206,14 @@ def _run_idempotent_migrations(conn: sqlite3.Connection) -> None:
     """Add columns introduced in later releases to existing databases (safe to re-run)."""
     _ensure_column(conn, "portfolio_lots", "stop_loss_rial", "INTEGER")
     _ensure_column(conn, "portfolio_lots", "high_water_mark_rial", "INTEGER")
+    # Phase 3 ledger columns (idempotent; existing rows keep NULL until re-evaluated)
+    _ensure_column(conn, "recommendation_ledger", "horizon", "TEXT")
+    _ensure_column(conn, "recommendation_ledger", "engine_version", "TEXT")
+    _ensure_column(conn, "recommendation_ledger", "target_hit", "INTEGER")
+    _ensure_column(conn, "recommendation_ledger", "stop_hit", "INTEGER")
+    _ensure_column(conn, "recommendation_ledger", "target_hit_date", "INTEGER")
+    _ensure_column(conn, "recommendation_ledger", "stop_hit_date", "INTEGER")
+    _ensure_column(conn, "recommendation_ledger", "evaluated_at", "TEXT")
 
 
 # ---------------- Portfolio Lots ----------------
@@ -494,8 +509,8 @@ def insert_ledger_entry(entry: Dict[str, Any]) -> None:
             INSERT OR IGNORE INTO recommendation_ledger (
                 id, source_type, ins_code, ticker, role, action_code,
                 confluence_score, price_at_rec_rial, stop_loss_rial,
-                target_rial, index_at_rec, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                target_rial, index_at_rec, created_at, horizon, engine_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 entry["id"],
@@ -510,6 +525,8 @@ def insert_ledger_entry(entry: Dict[str, Any]) -> None:
                 entry.get("target_rial"),
                 entry.get("index_at_rec"),
                 entry.get("created_at", utc_now_iso()),
+                entry.get("horizon"),
+                entry.get("engine_version"),
             ),
         )
 
@@ -541,6 +558,7 @@ def list_unfinished_ledger_entries() -> List[Dict[str, Any]]:
                OR eval_20d_return_pct IS NULL
                OR eval_60d_return_pct IS NULL
                OR benchmark_20d_pct IS NULL
+               OR evaluated_at IS NULL
             ORDER BY created_at ASC
             """
         ).fetchall()
@@ -553,7 +571,13 @@ def update_ledger_eval(
     eval_20d: Optional[float] = None,
     eval_60d: Optional[float] = None,
     benchmark_20d: Optional[float] = None,
+    target_hit: Optional[int] = None,
+    stop_hit: Optional[int] = None,
+    target_hit_date: Optional[int] = None,
+    stop_hit_date: Optional[int] = None,
+    evaluated_at: Optional[str] = None,
 ) -> None:
+    """Fill evaluation fields once (COALESCE). Re-running the job never overwrites or corrupts."""
     with db_conn() as conn:
         conn.execute(
             """
@@ -561,10 +585,26 @@ def update_ledger_eval(
                 eval_5d_return_pct = COALESCE(?, eval_5d_return_pct),
                 eval_20d_return_pct = COALESCE(?, eval_20d_return_pct),
                 eval_60d_return_pct = COALESCE(?, eval_60d_return_pct),
-                benchmark_20d_pct = COALESCE(?, benchmark_20d_pct)
+                benchmark_20d_pct = COALESCE(?, benchmark_20d_pct),
+                target_hit = COALESCE(?, target_hit),
+                stop_hit = COALESCE(?, stop_hit),
+                target_hit_date = COALESCE(?, target_hit_date),
+                stop_hit_date = COALESCE(?, stop_hit_date),
+                evaluated_at = COALESCE(?, evaluated_at)
             WHERE id = ?
             """,
-            (eval_5d, eval_20d, eval_60d, benchmark_20d, entry_id),
+            (
+                eval_5d,
+                eval_20d,
+                eval_60d,
+                benchmark_20d,
+                target_hit,
+                stop_hit,
+                target_hit_date,
+                stop_hit_date,
+                evaluated_at,
+                entry_id,
+            ),
         )
 
 
@@ -894,11 +934,104 @@ def get_disk_free_gb() -> float:
         return 0.0
 
 
+def get_storage_report() -> Dict[str, Any]:
+    """Disk/database budget report for the health endpoint (real numbers, never estimated)."""
+    db_path = Path(get_db_path())
+    try:
+        usage = shutil.disk_usage(str(db_path.parent))
+        disk = {
+            "disk_free_gb": round(usage.free / (1024 ** 3), 2),
+            "disk_total_gb": round(usage.total / (1024 ** 3), 2),
+            "disk_used_pct": round((usage.used / float(usage.total)) * 100.0, 1) if usage.total else 0.0,
+        }
+    except OSError:
+        disk = {"disk_free_gb": 0.0, "disk_total_gb": 0.0, "disk_used_pct": 0.0}
+    db_size_bytes = 0
+    try:
+        db_size_bytes = sum(p.stat().st_size for p in (db_path, Path(str(db_path) + "-wal")) if p.exists())
+    except OSError:
+        pass
+    counts: Dict[str, int] = {}
+    try:
+        with db_conn() as conn:
+            counts["market_history_rows"] = int(conn.execute("SELECT COUNT(*) FROM market_history").fetchone()[0])
+            counts["symbols_with_history"] = int(
+                conn.execute("SELECT COUNT(DISTINCT ins_code) FROM market_history").fetchone()[0]
+            )
+            counts["ledger_rows"] = int(conn.execute("SELECT COUNT(*) FROM recommendation_ledger").fetchone()[0])
+            counts["news_clusters"] = int(conn.execute("SELECT COUNT(*) FROM news_clusters").fetchone()[0])
+    except sqlite3.Error:
+        pass
+    backup_dir = _backup_dir(create=False)
+    backup_files = list(backup_dir.glob("bourse_backup_*.db.gz")) if backup_dir.is_dir() else []
+    backups_bytes = 0
+    for bf in backup_files:
+        try:
+            backups_bytes += bf.stat().st_size
+        except OSError:
+            continue
+    return {
+        **disk,
+        "db_size_mb": round(db_size_bytes / (1024 ** 2), 2),
+        "db_size_kb": round(db_size_bytes / 1024.0, 1),
+        "local_backup_count": len(backup_files),
+        "backups_size_mb": round(backups_bytes / (1024 ** 2), 2),
+        "backups_size_kb": round(backups_bytes / 1024.0, 1),
+        **counts,
+    }
+
+
+def _backup_dir(create: bool = True) -> Path:
+    """Resolve the local backup folder: BACKUP_DIR (/data/backups on Runflare), else
+    `<db_dir>/backups`, else the OS temp folder. Never fails on read-only test setups."""
+    configured = get_settings().backup_dir
+    candidates: List[Path] = [Path(configured)] if configured else [Path("/data/backups")]
+    db_dir = Path(get_db_path()).parent
+    if db_dir != Path("/data"):
+        candidates.append(db_dir / "backups")
+    if create:
+        for cand in candidates:
+            try:
+                cand.mkdir(parents=True, exist_ok=True)
+                probe = cand / ".write_probe"
+                probe.write_text("ok", encoding="utf-8")
+                probe.unlink()
+                return cand
+            except OSError:
+                continue
+        return Path(tempfile.gettempdir())
+    for cand in candidates:
+        if cand.is_dir():
+            return cand
+    return Path(tempfile.gettempdir())
+
+
+def prune_local_backups(max_keep: int = 3, directory: Optional[str] = None) -> int:
+    """Delete oldest local gzip backups so at most `max_keep` remain. Returns deleted count."""
+    keep = max(0, int(max_keep))
+    target_dir = Path(directory) if directory else _backup_dir(create=False)
+    if not target_dir.is_dir():
+        return 0
+    files = sorted(
+        target_dir.glob("bourse_backup_*.db.gz"),
+        key=lambda p: (p.stat().st_mtime, p.name),
+        reverse=True,
+    )
+    deleted = 0
+    for old in files[keep:]:
+        try:
+            old.unlink()
+            deleted += 1
+        except OSError:
+            continue
+    return deleted
+
+
 def create_compressed_backup() -> str:
-    """Create a consistent SQLite WAL snapshot compressed with gzip."""
+    """Create a consistent SQLite WAL snapshot compressed with gzip in BACKUP_DIR."""
     src_path = get_db_path()
     stamp = utc_now().strftime("%Y%m%d_%H%M%S")
-    tmp_dir = Path(tempfile.gettempdir())
+    tmp_dir = _backup_dir(create=True)
     snapshot_path = tmp_dir / f"bourse_snapshot_{stamp}.db"
     gz_path = tmp_dir / f"bourse_backup_{stamp}.db.gz"
     with _DB_LOCK:

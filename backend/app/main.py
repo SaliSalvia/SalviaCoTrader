@@ -7,6 +7,7 @@ import hmac
 import logging
 import os
 import time
+from logging.handlers import RotatingFileHandler
 from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -41,6 +42,7 @@ from .db import (
     list_active_lots,
     list_market_history_after,
     list_unfinished_ledger_entries,
+    prune_local_backups,
     purge_old_news_and_cache,
     update_ledger_eval,
     update_lot_high_water_mark,
@@ -63,6 +65,29 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
+_BOOT_SETTINGS = get_settings()
+if _BOOT_SETTINGS.log_dir:
+    # Rotating file log in LOG_DIR (rotates at LOG_MAX_MB, keeps LOG_BACKUP_COUNT files).
+    # If the folder is not writable (local dev/tests), logs simply stay on stdout.
+    try:
+        _log_dir = Path(_BOOT_SETTINGS.log_dir)
+        _log_dir.mkdir(parents=True, exist_ok=True)
+        _log_path = _log_dir / "bourse.log"
+        _probe = _log_dir / ".write_probe"
+        _probe.write_text("ok", encoding="utf-8")
+        _probe.unlink()
+        _file_handler = RotatingFileHandler(
+            _log_path,
+            maxBytes=max(100_000, int(_BOOT_SETTINGS.log_max_mb) * 1024 * 1024),
+            backupCount=max(0, int(_BOOT_SETTINGS.log_backup_count)),
+            encoding="utf-8",
+        )
+        _file_handler.setFormatter(
+            logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+        )
+        logging.getLogger().addHandler(_file_handler)
+    except OSError:
+        pass
 logger = logging.getLogger("bourse.main")
 
 # TEDPIX overall index ins_code used as the ledger benchmark
@@ -170,9 +195,29 @@ def _created_jalali_date(created_at: str, tz_name: str) -> Optional[int]:
         return None
 
 
+def _eval_return_pct(price_then: int, exit_price: float, settings) -> float:
+    return round(
+        net_pnl_pct(
+            price_then,
+            int(round(float(exit_price))),
+            settings.buy_commission_rate,
+            settings.sell_commission_and_tax_rate,
+        ),
+        2,
+    )
+
+
 async def _job_evaluate_ledger(app: FastAPI) -> None:
-    """Evaluate ALL unfinished ledger picks from market_history closes at the 5/20/60th
-    trading day after the recommendation (never the price of the day the job happens to run).
+    """Evaluate ALL unfinished ledger picks (no LIMIT) from market_history.
+
+    Phase 3 rules (step 3.2):
+      - 5/20/60-day returns use the CLOSE of the 5th/20th/60th trading day after the
+        recommendation date (never today's price when the job happens to run).
+      - target_hit / stop_hit come from comparing subsequent daily high/low with the
+        stored target/stop and keep the first hit date (trading-date int).
+      - benchmark is the index return over the same 20-trading-day window.
+      - Idempotent: values are filled once via COALESCE and a re-run never overwrites.
+      - `evaluated_at` is set when all of 5/20/60-day returns exist.
     """
     settings = get_settings()
     entries = list_unfinished_ledger_entries()
@@ -192,46 +237,21 @@ async def _job_evaluate_ledger(app: FastAPI) -> None:
             new_20: Optional[float] = None
             new_60: Optional[float] = None
             new_bench_20: Optional[float] = None
+            target_hit: Optional[int] = None
+            stop_hit: Optional[int] = None
+            target_hit_date: Optional[int] = None
+            stop_hit_date: Optional[int] = None
+            evaluated_at: Optional[str] = None
 
-            if entry.get("eval_5d_return_pct") is None:
-                rows = list_market_history_after(ins_code, created_d, limit=5)
-                if len(rows) >= 5 and rows[4].get("close"):
-                    close_5 = int(round(float(rows[4]["close"])))
-                    new_5 = round(
-                        net_pnl_pct(
-                            price_then,
-                            close_5,
-                            settings.buy_commission_rate,
-                            settings.sell_commission_and_tax_rate,
-                        ),
-                        2,
-                    )
-            if entry.get("eval_20d_return_pct") is None:
-                rows = list_market_history_after(ins_code, created_d, limit=20)
-                if len(rows) >= 20 and rows[19].get("close"):
-                    close_20 = int(round(float(rows[19]["close"])))
-                    new_20 = round(
-                        net_pnl_pct(
-                            price_then,
-                            close_20,
-                            settings.buy_commission_rate,
-                            settings.sell_commission_and_tax_rate,
-                        ),
-                        2,
-                    )
-            if entry.get("eval_60d_return_pct") is None:
-                rows = list_market_history_after(ins_code, created_d, limit=60)
-                if len(rows) >= 60 and rows[59].get("close"):
-                    close_60 = int(round(float(rows[59]["close"])))
-                    new_60 = round(
-                        net_pnl_pct(
-                            price_then,
-                            close_60,
-                            settings.buy_commission_rate,
-                            settings.sell_commission_and_tax_rate,
-                        ),
-                        2,
-                    )
+            rows_after = list_market_history_after(ins_code, created_d, limit=60)
+
+            if entry.get("eval_5d_return_pct") is None and len(rows_after) >= 5 and rows_after[4].get("close"):
+                new_5 = _eval_return_pct(price_then, rows_after[4]["close"], settings)
+            if entry.get("eval_20d_return_pct") is None and len(rows_after) >= 20 and rows_after[19].get("close"):
+                new_20 = _eval_return_pct(price_then, rows_after[19]["close"], settings)
+            if entry.get("eval_60d_return_pct") is None and len(rows_after) >= 60 and rows_after[59].get("close"):
+                new_60 = _eval_return_pct(price_then, rows_after[59]["close"], settings)
+
             if entry.get("benchmark_20d_pct") is None:
                 idx_base = get_close_on_or_before(INDEX_INS_CODE, created_d)
                 idx_after = list_market_history_after(INDEX_INS_CODE, created_d, limit=20)
@@ -239,13 +259,71 @@ async def _job_evaluate_ledger(app: FastAPI) -> None:
                     idx_end = float(idx_after[19]["close"])
                     new_bench_20 = round(((idx_end - idx_base) / idx_base) * 100.0, 2)
 
-            if any(v is not None for v in (new_5, new_20, new_60, new_bench_20)):
+            # Target/stop touch detection (first touch only; conservative data: daily high/low).
+            if entry.get("target_hit") is None or entry.get("stop_hit") is None:
+                target_level = float(entry.get("target_rial") or 0)
+                stop_level = float(entry.get("stop_loss_rial") or 0)
+                th: Optional[int] = None
+                sh: Optional[int] = None
+                thd: Optional[int] = None
+                shd: Optional[int] = None
+                for bar in rows_after:
+                    high = float(bar.get("high") or 0)
+                    low = float(bar.get("low") or 0)
+                    if th is None and target_level > 0 and high >= target_level:
+                        th = 1
+                        thd = int(bar["d_even"])
+                    if sh is None and stop_level > 0 and low > 0 and low <= stop_level:
+                        sh = 1
+                        shd = int(bar["d_even"])
+                    if (th is not None or target_level <= 0) and (sh is not None or stop_level <= 0):
+                        break
+                conclusive = len(rows_after) >= 60
+                if th is not None or sh is not None or conclusive:
+                    if entry.get("target_hit") is None:
+                        target_hit = th if th is not None else 0
+                    if entry.get("stop_hit") is None:
+                        stop_hit = sh if sh is not None else 0
+                    target_hit_date = thd
+                    stop_hit_date = shd
+
+            # evaluated_at once every return horizon has a value (old or freshly computed).
+            final_5 = entry.get("eval_5d_return_pct") if entry.get("eval_5d_return_pct") is not None else new_5
+            final_20 = entry.get("eval_20d_return_pct") if entry.get("eval_20d_return_pct") is not None else new_20
+            final_60 = entry.get("eval_60d_return_pct") if entry.get("eval_60d_return_pct") is not None else new_60
+            if (
+                entry.get("evaluated_at") is None
+                and final_5 is not None
+                and final_20 is not None
+                and final_60 is not None
+            ):
+                evaluated_at = utc_now_iso()
+
+            if any(
+                v is not None
+                for v in (
+                    new_5,
+                    new_20,
+                    new_60,
+                    new_bench_20,
+                    target_hit,
+                    stop_hit,
+                    target_hit_date,
+                    stop_hit_date,
+                    evaluated_at,
+                )
+            ):
                 update_ledger_eval(
                     entry_id=str(entry["id"]),
                     eval_5d=new_5,
                     eval_20d=new_20,
                     eval_60d=new_60,
                     benchmark_20d=new_bench_20,
+                    target_hit=target_hit,
+                    stop_hit=stop_hit,
+                    target_hit_date=target_hit_date,
+                    stop_hit_date=stop_hit_date,
+                    evaluated_at=evaluated_at,
                 )
                 updated += 1
         except Exception:
@@ -288,7 +366,9 @@ async def _job_portfolio_stop_loss_check(app: FastAPI) -> None:
 
 
 async def _job_nightly_maintenance(app: FastAPI) -> None:
-    """23:30 Tehran — purge old news/cache and ship compressed SQLite WAL backup to Bale."""
+    """23:30 Tehran — purge old news/cache, ship compressed SQLite backup to Bale and
+    enforce the disk budget: delete the gz after a successful send and keep at most
+    BACKUP_MAX_LOCAL (default 3) local backup files."""
     settings = get_settings()
     try:
         removed = purge_old_news_and_cache(settings.news_retention_days)
@@ -299,20 +379,29 @@ async def _job_nightly_maintenance(app: FastAPI) -> None:
     bale: BaleAdapter = app.state.bale
     if bale.is_configured():
         gz_path = ""
+        sent_ok = False
         try:
             gz_path = create_compressed_backup()
-            await bale.send_backup_file(
+            sent_ok = await bale.send_backup_file(
                 gz_path,
                 caption=f"پشتیبان شبانه پایگاه داده تحلیلگر شخصی ({utc_now().strftime('%Y-%m-%d %H:%M UTC')})",
             )
         except Exception as exc:
             logger.warning("Nightly backup job error: %s", exc)
         finally:
-            if gz_path and os.path.exists(gz_path):
+            # Local gz is removed only after a successful send; failed sends stay for the
+            # next attempt, and the local folder never keeps more than the configured cap.
+            if sent_ok and gz_path and os.path.exists(gz_path):
                 try:
                     os.remove(gz_path)
                 except OSError:
                     pass
+    try:
+        pruned = prune_local_backups(settings.backup_max_local)
+        if pruned:
+            logger.info("Pruned %d old local backups (keep=%d).", pruned, settings.backup_max_local)
+    except Exception as exc:
+        logger.warning("Backup prune error: %s", exc)
 
 
 def create_app() -> FastAPI:

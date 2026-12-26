@@ -104,6 +104,8 @@ class StopLossHealthDto(BaseModel):
 class SystemHealthDto(BaseModel):
     status: str = "ok"
     disk_free_gb: float = 0.0
+    # Phase 3 disk budget report: disk free/total/used %, db size, row counts, local backups.
+    storage: dict = Field(default_factory=dict)
     providers: List[HealthProviderDto] = Field(default_factory=list)
     stop_loss: StopLossHealthDto = Field(default_factory=StopLossHealthDto)
     checked_at_utc: str
@@ -324,9 +326,39 @@ class LedgerRecordDto(BaseModel):
     eval_60d_return_pct: Optional[float] = None
     benchmark_20d_pct: Optional[float] = None
     created_at: str
+    # Phase 3 columns (idempotent migration in db.py; NULL until evaluated)
+    horizon: Optional[str] = None
+    engine_version: Optional[str] = None
+    target_hit: Optional[int] = None
+    stop_hit: Optional[int] = None
+    target_hit_date: Optional[int] = None
+    stop_hit_date: Optional[int] = None
+    evaluated_at: Optional[str] = None
+
+
+class LedgerActionBreakdown(BaseModel):
+    """Per-action_code statistics. BUY_CANDIDATE is reported separately from WAIT/NO_DATA."""
+
+    action_code: str
+    total: int = 0
+    evaluated: int = 0
+    win_rate_pct: float = 0.0
+    avg_5d_return_pct: float = 0.0
+    avg_20d_return_pct: float = 0.0
+    avg_60d_return_pct: float = 0.0
+    median_20d_return_pct: float = 0.0
+    target_hit_pct: float = 0.0
+    stop_hit_pct: float = 0.0
 
 
 class LedgerPerformanceResponse(BaseModel):
+    """Ledger statistics.
+
+    Phase 3: the top-level win rate / averages cover ONLY `BUY_CANDIDATE` rows, so WAIT and
+    NO_DATA records never pollute the win rate. `by_action` separates every action_code.
+    All numbers come from real `market_history` closes and never from fabricated values.
+    """
+
     total_recommendations: int
     evaluated_count: int
     win_rate_pct: float
@@ -338,4 +370,7 @@ class LedgerPerformanceResponse(BaseModel):
     median_60d_return_pct: float = 0.0
     tedpix_20d_benchmark_pct: float
     alpha_vs_index_pct: float
+    all_records_count: int = 0
+    experimental_label: bool = True
+    by_action: List[LedgerActionBreakdown] = Field(default_factory=list)
     records: List[LedgerRecordDto] = Field(default_factory=list)

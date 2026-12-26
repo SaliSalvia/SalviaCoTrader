@@ -588,6 +588,8 @@ class HotPicksEngine:
                     "price_at_rec_rial": card.current_price_rial,
                     "stop_loss_rial": card.signal.stop_loss_rial,
                     "target_rial": card.signal.target_rial,
+                    "horizon": card.signal.horizon,
+                    "engine_version": card.signal.engine_version,
                     "created_at": utc_now_iso(),
                 }
             )
