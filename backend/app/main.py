@@ -65,29 +65,41 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
-_BOOT_SETTINGS = get_settings()
-if _BOOT_SETTINGS.log_dir:
-    # Rotating file log in LOG_DIR (rotates at LOG_MAX_MB, keeps LOG_BACKUP_COUNT files).
-    # If the folder is not writable (local dev/tests), logs simply stay on stdout.
+
+
+def configure_file_logging(
+    settings=None,
+    target_logger: Optional[logging.Logger] = None,
+) -> Optional[RotatingFileHandler]:
+    """Attach a RotatingFileHandler in LOG_DIR (rotates at LOG_MAX_MB, keeps
+    LOG_BACKUP_COUNT files). Returns the handler, or None when LOG_DIR is empty or
+    not writable (local dev/tests): logs then stay on stdout only."""
+    settings = settings or get_settings()
+    if not settings.log_dir:
+        return None
     try:
-        _log_dir = Path(_BOOT_SETTINGS.log_dir)
-        _log_dir.mkdir(parents=True, exist_ok=True)
-        _log_path = _log_dir / "bourse.log"
-        _probe = _log_dir / ".write_probe"
-        _probe.write_text("ok", encoding="utf-8")
-        _probe.unlink()
-        _file_handler = RotatingFileHandler(
-            _log_path,
-            maxBytes=max(100_000, int(_BOOT_SETTINGS.log_max_mb) * 1024 * 1024),
-            backupCount=max(0, int(_BOOT_SETTINGS.log_backup_count)),
+        log_dir = Path(settings.log_dir)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "bourse.log"
+        probe = log_dir / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        handler = RotatingFileHandler(
+            log_path,
+            maxBytes=max(100_000, int(settings.log_max_mb) * 1024 * 1024),
+            backupCount=max(0, int(settings.log_backup_count)),
             encoding="utf-8",
         )
-        _file_handler.setFormatter(
+        handler.setFormatter(
             logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
         )
-        logging.getLogger().addHandler(_file_handler)
+        (target_logger or logging.getLogger()).addHandler(handler)
+        return handler
     except OSError:
-        pass
+        return None
+
+
+_FILE_LOG_HANDLER = configure_file_logging()
 logger = logging.getLogger("bourse.main")
 
 # TEDPIX overall index ins_code used as the ledger benchmark

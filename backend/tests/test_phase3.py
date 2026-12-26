@@ -640,20 +640,65 @@ class TestDiskBudgetPhase3(_DbTestBase):
             asyncio.run(app_main._job_nightly_maintenance(fake_app))
             self.assertTrue(os.path.exists(created[0]), "gz must stay locally when the Bale send fails")
 
-    def test_rotating_log_dir_is_created_and_writable(self) -> None:
-        log_dir = os.environ["LOG_DIR"]
+    def test_rotating_file_handler_creates_log_and_rotates_on_size(self) -> None:
+        import logging as _logging
+
+        from app import main as app_main
+        from app.config import Settings
+
+        log_dir = os.path.join(self.tmp_dir.name, "rotation_logs")
         self.assertFalse(os.path.isdir(log_dir))
-        # Importing app.main configures the rotating handler from LOG_DIR (test env).
-        import app.main  # noqa: F401
+        # maxBytes is clamped to at least 100_000 bytes by configure_file_logging;
+        # using 0.1 MB keeps the test small (~105 KB per rotation) and fast.
+        settings = Settings(log_dir=log_dir, log_max_mb=0.1, log_backup_count=2)
+        test_logger = _logging.getLogger("phase3.rotation.test")
+        test_logger.setLevel(_logging.INFO)
+        test_logger.propagate = False  # avoid writing into the root handlers during the test
+        handler = app_main.configure_file_logging(settings, test_logger)
+        self.assertIsInstance(handler, _logging.handlers.RotatingFileHandler)
+        try:
+            self.assertTrue(os.path.isdir(log_dir))
+            log_path = Path(log_dir) / "bourse.log"
+            self.assertEqual(os.path.dirname(handler.baseFilename), log_dir)
+            self.assertEqual(os.path.basename(handler.baseFilename), "bourse.log")
+            self.assertGreaterEqual(handler.maxBytes, 100_000)
+            self.assertEqual(handler.backupCount, 2)
+            # Write ~800 KB in 4 KB records -> log rotates several times; backupCount=2 keeps .1 and .2
+            for i in range(200):
+                test_logger.info("record-%03d %s", i, "x" * 4000)
+            handler.flush()
+            self.assertTrue(log_path.is_file())
+            self.assertGreater(log_path.stat().st_size, 0)
+            rotated_1 = Path(str(log_path) + ".1")
+            rotated_2 = Path(str(log_path) + ".2")
+            self.assertTrue(rotated_1.is_file(), "first rotation file (.1) must exist")
+            self.assertTrue(rotated_2.is_file(), "second rotation file (.2) must exist")
+            self.assertFalse(Path(str(log_path) + ".3").exists(), "backupCount=2 must drop older rotations")
+            self.assertLessEqual(log_path.stat().st_size, handler.maxBytes)
+            self.assertLessEqual(rotated_1.stat().st_size, handler.maxBytes)
+            self.assertLessEqual(rotated_2.stat().st_size, handler.maxBytes)
+            # Rotated content belongs to this logger and is not truncated/empty
+            newest_backup = rotated_1.read_text(encoding="utf-8")
+            oldest_backup = rotated_2.read_text(encoding="utf-8")
+            self.assertIn("phase3.rotation.test", newest_backup)
+            self.assertIn("phase3.rotation.test", oldest_backup)
+            self.assertGreater(len(oldest_backup), 50_000)
+        finally:
+            test_logger.removeHandler(handler)
+            handler.close()
 
-        _reset_settings_env()
-        # main was imported earlier with a different LOG_DIR; verify config resolver instead
-        from app.config import get_settings
+    def test_file_logging_falls_back_to_none_when_log_dir_is_not_writable(self) -> None:
+        from app import main as app_main
+        from app.config import Settings
 
-        settings = get_settings()
-        self.assertEqual(settings.log_dir, log_dir)
-        self.assertGreaterEqual(settings.log_backup_count, 0)
-        self.assertGreaterEqual(settings.log_max_mb, 1)
+        # A regular file at LOG_DIR makes mkdir/write fail with OSError -> handler is None, no crash.
+        blocked_path = os.path.join(self.tmp_dir.name, "not_a_dir")
+        Path(blocked_path).write_text("blocker", encoding="utf-8")
+        settings = Settings(log_dir=blocked_path, log_max_mb=1, log_backup_count=3)
+        handler = app_main.configure_file_logging(settings)
+        self.assertIsNone(handler)
+        # Empty LOG_DIR disables file logging deliberately.
+        self.assertIsNone(app_main.configure_file_logging(Settings(log_dir="")))
 
 
 # ---------------------------------------------------------------------------
