@@ -25,3 +25,7 @@ release-apks/
 # Python bytecode
 __pycache__/
 *.py[cod]
+
+# Phase 3 deploy archive and local backtest outputs (real reports stay on the server/PC)
+salvia-deploy.zip
+backend/scripts/backtest_results/
