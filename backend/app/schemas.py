@@ -108,6 +108,8 @@ class SystemHealthDto(BaseModel):
     storage: dict = Field(default_factory=dict)
     providers: List[HealthProviderDto] = Field(default_factory=list)
     stop_loss: StopLossHealthDto = Field(default_factory=StopLossHealthDto)
+    # Time this server process started (UTC ISO-8601); changes on every deploy/restart.
+    process_started_at_utc: str = ""
     checked_at_utc: str
 
 

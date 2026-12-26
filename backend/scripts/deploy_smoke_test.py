@@ -77,6 +77,21 @@ def run_all(args: argparse.Namespace, base: str, prefix: str) -> int:
     code, body = _request(f"{prefix}/system/health", token=None, timeout=args.timeout)
     health = _json_or_empty(code, body)
     results.append(_check("health without token -> 200", code == 200, f"HTTP {code}"))
+    started_at = health.get("process_started_at_utc", "")
+    started_ok = False
+    if isinstance(started_at, str) and started_at:
+        try:
+            datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+            started_ok = True
+        except ValueError:
+            started_ok = False
+    results.append(
+        _check(
+            "health reports process_started_at_utc (process start time)",
+            started_ok,
+            f"process_started_at_utc={started_at}",
+        )
+    )
     storage = health.get("storage", {})
     results.append(_check("health has storage report", bool(storage), json.dumps(storage, ensure_ascii=False)))
     for field in ("db_size_mb", "backups_size_mb", "local_backup_count"):

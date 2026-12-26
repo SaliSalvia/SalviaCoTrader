@@ -103,8 +103,9 @@ bash make_deploy_zip.sh
 workflow `.github/workflows/runflare-deploy.yml` با هر push روی `main` (تغییر در `backend/`، `Dockerfile`، `.dockerignore` یا خود فایل‌های workflow) اجرا می‌شود:
 
 1. اگر Secret اختیاری `RUNFLARE_DEPLOY_HOOK` تنظیم شده باشد، آن را صدا می‌زند (برای پنل‌هایی که Deploy Hook دارند)؛ در غیر این صورت به دیپلوی خودکار GitHub در Runflare تکیه می‌کند.
-2. حداکثر ۵ دقیقه منتظر می‌ماند تا `/api/v1/system/health` پاسخ سالم بدهد.
-3. اسکریپت `backend/scripts/deploy_smoke_test.py` را با `API_BASE_URL` و `API_TOKEN` اجرا می‌کند (health، گزارش دیسک، وضعیت TSETMC و کدال از خود سرور، `401` بدون توکن، کارنامهٔ per-action).
+2. **انتظار برای جایگزینی واقعی نسخه:** پاسخ `/api/v1/system/health` شامل `process_started_at_utc` است؛ یعنی زمانی که پردازش فعلی سرور شروع به کار کرده و با هر دیپلوی/ری‌استارت عوض می‌شود. workflow ابتدا مقدار فعلی را می‌خواند و حداکثر ۷ دقیقه (۴۲۰ ثانیه، هر ۱۵ ثانیه یک بار) منتظر می‌ماند تا health سالم باشد و `process_started_at_utc` **عوض شود**. اگر نسخهٔ قدیمی هنوز پاسخ بدهد، منتظر می‌ماند. اگر دیپلوی قبل از شروع بررسی تمام شده باشد (زمان شروع پردازش جدیدتر یا مساوی زمان push باشد؛ `repository.pushed_at` از GitHub)، بلافاصله ادامه می‌دهد. اگر نسخهٔ قدیمی این فیلد را نداشته باشد، منتظر می‌ماند تا فیلد در پاسخ ظاهر شود. در اجرای دستی با `workflow_dispatch` زمان push وجود ندارد، پس فقط منتظر سالم بودن سرویس می‌ماند و smoke test را روی نسخهٔ فعلی اجرا می‌کند.
+3. اگر تا پایان این مهلت `process_started_at_utc` عوض نشود (دیپلوی انجام نشده یا شکست خورده)، workflow با خطای واضح قرمز می‌شود و smoke test اصلاً اجرا نمی‌شود.
+4. بعد از تأیید پردازش جدید، اسکریپت `backend/scripts/deploy_smoke_test.py` را با `API_BASE_URL` و `API_TOKEN` اجرا می‌کند (health و `process_started_at_utc`، گزارش دیسک، وضعیت TSETMC و کدال از خود سرور، `401` بدون توکن، کارنامهٔ per-action).
 
 برای فعال شدن این بررسی، فقط این Secretها را در GitHub → Settings → Secrets and variables → Actions داشته باشید (همان‌هایی که برای ساخت APK هم لازم‌اند):
 
@@ -114,7 +115,7 @@ workflow `.github/workflows/runflare-deploy.yml` با هر push روی `main` (�
 
 اگر این Secretها هنوز تنظیم نشده باشند، workflow با یک پیام اطلاع‌رسانی (notice) رد می‌شود و بقیهٔ چک‌ها سبز می‌مانند. اجرای دستی از تب Actions → «Runflare Post-Deploy Smoke Test» → Run workflow هم ممکن است.
 
-> نکته: چون Runflare خودش دیپلوی را انجام می‌دهد، این workflow سالم بودن سرویس و مسیرهای اصلی را بعد از هر push بررسی می‌کند. برای اطمینان از اینکه نسخهٔ جدید واقعاً بالا آمده، لاگ دیپلوی همان push را در پنل Runflare ببینید.
+> نکته: چون Runflare خودش دیپلوی را انجام می‌دهد، این workflow فقط بعد از دیدن `process_started_at_utc` جدید smoke test را اجرا می‌کند؛ پس هیچ‌وقت نسخهٔ قدیمی را به‌جای نسخهٔ جدید تأیید نمی‌کند. اگر build روی Runflare بیشتر از ۷ دقیقه طول بکشد، workflow قرمز می‌شود؛ بعد از تمام شدن دیپلوی، آن را دستی دوباره اجرا کنید (یا `WAIT_TIMEOUT_SECONDS` را در فایل workflow بیشتر کنید).
 
 ### اجرای دستی smoke test
 
