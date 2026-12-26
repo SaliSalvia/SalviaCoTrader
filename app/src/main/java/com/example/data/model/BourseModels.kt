@@ -364,7 +364,23 @@ data class LedgerRecord(
     val eval20dPct: Double?,
     val eval60dPct: Double?,
     val benchmark20dPct: Double? = null,
-    val evaluated: Boolean = true
+    val evaluated: Boolean = true,
+    val horizonLabelFa: String? = null,
+    val engineVersion: String? = null,
+    val targetHit: Boolean? = null,
+    val stopHit: Boolean? = null
+)
+
+data class LedgerActionBreakdown(
+    val actionCode: String,
+    val labelFa: String,
+    val total: Int = 0,
+    val evaluated: Int = 0,
+    val winRatePct: Double = 0.0,
+    val avg20dReturnPct: Double = 0.0,
+    val median20dReturnPct: Double = 0.0,
+    val targetHitPct: Double = 0.0,
+    val stopHitPct: Double = 0.0
 )
 
 data class LedgerPerformanceSummary(
@@ -380,7 +396,10 @@ data class LedgerPerformanceSummary(
     val median5dReturnPct: Double? = null,
     val median20dReturnPct: Double? = null,
     val median60dReturnPct: Double? = null,
-    val dataNoteFa: String? = null
+    val dataNoteFa: String? = null,
+    val allRecordsCount: Int = 0,
+    val experimentalLabel: Boolean = true,
+    val byAction: List<LedgerActionBreakdown> = emptyList()
 ) {
     companion object {
         fun empty(note: String? = null) = LedgerPerformanceSummary(

@@ -411,7 +411,26 @@ data class LedgerRecordDto(
     @Json(name = "eval_20d_return_pct") val eval20dReturnPct: Double? = null,
     @Json(name = "eval_60d_return_pct") val eval60dReturnPct: Double? = null,
     @Json(name = "benchmark_20d_pct") val benchmark20dPct: Double? = null,
-    @Json(name = "created_at") val createdAt: String = ""
+    @Json(name = "created_at") val createdAt: String = "",
+    @Json(name = "horizon") val horizon: String? = null,
+    @Json(name = "engine_version") val engineVersion: String? = null,
+    @Json(name = "target_hit") val targetHit: Int? = null,
+    @Json(name = "stop_hit") val stopHit: Int? = null,
+    @Json(name = "target_hit_date") val targetHitDate: Int? = null,
+    @Json(name = "stop_hit_date") val stopHitDate: Int? = null,
+    @Json(name = "evaluated_at") val evaluatedAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class LedgerActionBreakdownDto(
+    @Json(name = "action_code") val actionCode: String = "",
+    @Json(name = "total") val total: Int = 0,
+    @Json(name = "evaluated") val evaluated: Int = 0,
+    @Json(name = "win_rate_pct") val winRatePct: Double = 0.0,
+    @Json(name = "avg_20d_return_pct") val avg20dReturnPct: Double = 0.0,
+    @Json(name = "median_20d_return_pct") val median20dReturnPct: Double = 0.0,
+    @Json(name = "target_hit_pct") val targetHitPct: Double = 0.0,
+    @Json(name = "stop_hit_pct") val stopHitPct: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -427,6 +446,9 @@ data class LedgerPerformanceDto(
     @Json(name = "median_60d_return_pct") val median60dReturnPct: Double = 0.0,
     @Json(name = "tedpix_20d_benchmark_pct") val tedpix20dBenchmarkPct: Double = 0.0,
     @Json(name = "alpha_vs_index_pct") val alphaVsIndexPct: Double = 0.0,
+    @Json(name = "all_records_count") val allRecordsCount: Int = 0,
+    @Json(name = "experimental_label") val experimentalLabel: Boolean = true,
+    @Json(name = "by_action") val byAction: List<LedgerActionBreakdownDto> = emptyList(),
     @Json(name = "records") val records: List<LedgerRecordDto> = emptyList()
 )
 
