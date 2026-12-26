@@ -1,0 +1,74 @@
+name: Runflare Post-Deploy Smoke Test
+
+# Runflare is connected directly to this repository: every push to `main` deploys automatically.
+# This workflow verifies each automatic deploy. It never deploys by itself unless the optional
+# RUNFLARE_DEPLOY_HOOK secret is set (for panels that expose a deploy webhook).
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "docker-compose.yml"
+      - ".github/workflows/runflare-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runflare-post-deploy-main
+  cancel-in-progress: true
+
+jobs:
+  post-deploy-smoke:
+    name: Verify Runflare deploy (health + smoke test)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Trigger deploy hook (optional)
+        env:
+          RUNFLARE_DEPLOY_HOOK: ${{ secrets.RUNFLARE_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          if [ -n "${RUNFLARE_DEPLOY_HOOK:-}" ]; then
+            curl -fsS -m 30 -X POST "$RUNFLARE_DEPLOY_HOOK" > /dev/null
+            echo "Deploy hook triggered (RUNFLARE_DEPLOY_HOOK is set)."
+          else
+            echo "No RUNFLARE_DEPLOY_HOOK secret; relying on Runflare GitHub auto-deploy."
+          fi
+
+      - name: Wait for health and run post-deploy smoke test
+        env:
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${API_BASE_URL:-}" ] || [ -z "${API_TOKEN:-}" ]; then
+            echo "::notice title=Post-deploy smoke test skipped::Set API_BASE_URL and API_TOKEN in Settings -> Secrets and variables -> Actions to enable automatic verification after each Runflare deploy."
+            exit 0
+          fi
+
+          HEALTH_URL="${API_BASE_URL%/}/api/v1/system/health"
+          healthy=0
+          for attempt in $(seq 1 20); do
+            if curl -fsS -m 10 "$HEALTH_URL" 2>/dev/null | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("status") == "ok" else 1)' 2>/dev/null; then
+              healthy=1
+              break
+            fi
+            echo "Attempt ${attempt}/20: service not healthy yet, retrying in 15s..."
+            sleep 15
+          done
+          if [ "$healthy" -ne 1 ]; then
+            echo "::error title=Deployment is not healthy::No healthy response from ${HEALTH_URL} after about 5 minutes. Check the Runflare deployment log."
+            exit 1
+          fi
+          echo "Service is healthy at ${API_BASE_URL}."
+
+          # Read-only checks (health, disk report, TSETMC/Codal status from the server, 401 without token, ledger per-action).
+          python3 backend/scripts/deploy_smoke_test.py --base-url "$API_BASE_URL" --token "$API_TOKEN"

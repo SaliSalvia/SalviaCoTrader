@@ -1,15 +1,34 @@
-# راهنمای استقرار بک‌اند روی Runflare (نسخهٔ فاز ۳)
+# راهنمای استقرار بک‌اند روی Runflare (نسخهٔ فاز ۳ + دیپلوی خودکار)
 
 این سرویس یک بک‌اند FastAPI + SQLite است که با یک کانتینر Docker روی Runflare اجرا می‌شود:
 یک سرویس، یک worker، یک replica، پایگاه داده روی دیسک دائمی `/data` و پورت از متغیر `PORT`.
+
+**روش پیشنهادی: اتصال مستقیم مخزن GitHub به Runflare.** بعد از یک‌بار تنظیم، هر مرج/پوش روی شاخهٔ `main` به‌طور خودکار دیپلوی می‌شود و دیگر نیازی به ساخت و آپلود دستی زیپ نیست. آپلود زیپ به‌عنوان روش جایگزین باقی مانده است.
 
 > **توجه:** جزئیات پنل Runflare (روش دقیق آپلود زیپ، مسیر دیسک دائمی، پورت و SSL) ممکن است در طول زمان تغییر کند. اگر به پنل دسترسی ندارید، این موارد را هنگام استقرار با پنل فعلی تطبیق دهید. بخش‌های وابسته به پنل با «(تأیید با پنل فعلی)» علامت خورده‌اند.
 
 ---
 
-## مرحله ۱: ساخت بستهٔ استقرار
+## مرحله ۱: ساخت سرویس در Runflare و اتصال خودکار به GitHub (تأیید با پنل فعلی)
 
-از ریشهٔ مخزن (Termux، یک خط):
+1. وارد پنل **Runflare** شوید و یک سرویس جدید از نوع **App / Docker** بسازید.
+2. منبع کد را **GitHub** انتخاب کنید:
+   - اتصال GitHub را تأیید کنید و دسترسی مخزن `SaliSalvia/SalviaCoTrader` را بدهید.
+   - **Branch:** `main`
+   - **Root / Context:** ریشهٔ مخزن (خالی یا `/`)
+   - **Dockerfile:** `Dockerfile` (در ریشه)
+   - گزینهٔ **Auto Deploy / Deploy on push** را روشن کنید.
+3. تنظیمات اجرا:
+   - **Port:** `8000` (همان مقدار `PORT`)
+   - **Replica / Worker:** `1` (جلوگیری از تداخل نوشتن SQLite)
+   - منابع: کوچک‌ترین پلن کافی است (RAM واقعی حدود ۱۲۰ تا ۲۰۰ مگابایت؛ سقف‌های سند: RAM ۲٫۹GB، CPU ۱٫۴GHz، دیسک ۲٫۹GB).
+4. مراحل ۲ تا ۵ همین راهنما (دیسک `/data`، متغیرهای محیطی، دامنه و SSL) را یک‌بار در پنل تنظیم کنید.
+
+از این به بعد هر push روی `main` (از جمله مرج PRها) به‌طور خودکار ساخته و دیپلوی می‌شود. تغییرات `main` را فقط از طریق PR مرج کنید و برای جلوگیری از دیپلوی خراب، در GitHub شاخهٔ `main` را محافظت کنید (Settings → Branches → Branch protection rule) و چک‌های `Verify Backend & Docker Image` و `Test Android (unit tests)` را الزامی کنید.
+
+### روش جایگزین: آپلود زیپ (بدون اتصال GitHub)
+
+اگر اتصال GitHub را نمی‌خواهید، از ریشهٔ مخزن (Termux، یک خط):
 
 ```bash
 bash make_deploy_zip.sh
@@ -17,24 +36,13 @@ bash make_deploy_zip.sh
 
 خروجی دو فایل است: `salvia-deploy.zip` و `salvia-deploy.zip.sha256`.
 داخل زیپ در ریشه: `Dockerfile`، `.dockerignore` و `backend/` (فقط `app/`، `scripts/`، `requirements.txt` و `entrypoint.sh`؛ بدون تست، دیتابیس، `.env`، cache و keystore).
-صحت فایل را با `sha256sum salvia-deploy.zip` بررسی کنید و با محتوای فایل `.sha256` تطبیق دهید.
+صحت فایل را با `sha256sum salvia-deploy.zip` بررسی کنید و با محتوای فایل `.sha256` تطبیق دهید، سپس آن را در پنل Runflare آپلود کنید.
 
 ---
 
-## مرحله ۲: ساخت سرویس در Runflare (تأیید با پنل فعلی)
-
-1. وارد پنل **Runflare** شوید و یک سرویس جدید از نوع **App / Docker** بسازید.
-2. منبع کد را یکی از این دو انتخاب کنید:
-   - **آپلود مستقیم زیپ (drag & drop):** فایل `salvia-deploy.zip` را آپلود کنید.
-   - **اتصال مخزن گیت‌هاب:** شاخهٔ `main` را وصل کنید؛ Runflare خودش `Dockerfile` ریشه را تشخیص می‌دهد.
-3. تنظیمات اجرا:
-   - **Port:** `8000` (همان مقدار `PORT`)
-   - **Replica / Worker:** `1` (جلوگیری از تداخل نوشتن SQLite)
-   - منابع: کوچک‌ترین پلن کافی است (RAM واقعی حدود ۱۲۰ تا ۲۰۰ مگابایت؛ سقف‌های سند: RAM ۲٫۹GB، CPU ۱٫۴GHz، دیسک ۲٫۹GB).
+## مرحله ۲: دیسک دائمی و مسیرها (تأیید با پنل فعلی)
 
 ---
-
-## مرحله ۳: دیسک دائمی و مسیرها (تأیید با پنل فعلی)
 
 در تنظیمات سرویس یک **Volume / Disk** بسازید و آن را دقیقاً روی `/data` مانت کنید:
 
@@ -46,7 +54,7 @@ bash make_deploy_zip.sh
 
 ---
 
-## مرحله ۴: متغیرهای محیطی
+## مرحله ۳: متغیرهای محیطی
 
 الزامی‌ها (بدون `API_ACCESS_TOKEN` سرور در حالت production عمداً بالا نمی‌آید):
 
@@ -80,7 +88,7 @@ bash make_deploy_zip.sh
 
 ---
 
-## مرحله ۵: دامنه و SSL (تأیید با پنل فعلی)
+## مرحله ۴: دامنه و SSL (تأیید با پنل فعلی)
 
 1. در بخش Domains سرویس، زیردامنه را اضافه کنید؛ مثلاً `api.yourdomain.ir`.
 2. رکورد DNS نمایش‌داده‌شده را در پنل دامنه ثبت کنید.
@@ -88,7 +96,27 @@ bash make_deploy_zip.sh
 
 ---
 
-## مرحله ۶: smoke test بعد از استقرار
+## مرحله ۵: smoke test بعد از استقرار
+
+### بررسی خودکار بعد از هر دیپلوی (workflow)
+
+workflow `.github/workflows/runflare-deploy.yml` با هر push روی `main` (تغییر در `backend/`، `Dockerfile`، `.dockerignore` یا خود فایل‌های workflow) اجرا می‌شود:
+
+1. اگر Secret اختیاری `RUNFLARE_DEPLOY_HOOK` تنظیم شده باشد، آن را صدا می‌زند (برای پنل‌هایی که Deploy Hook دارند)؛ در غیر این صورت به دیپلوی خودکار GitHub در Runflare تکیه می‌کند.
+2. حداکثر ۵ دقیقه منتظر می‌ماند تا `/api/v1/system/health` پاسخ سالم بدهد.
+3. اسکریپت `backend/scripts/deploy_smoke_test.py` را با `API_BASE_URL` و `API_TOKEN` اجرا می‌کند (health، گزارش دیسک، وضعیت TSETMC و کدال از خود سرور، `401` بدون توکن، کارنامهٔ per-action).
+
+برای فعال شدن این بررسی، فقط این Secretها را در GitHub → Settings → Secrets and variables → Actions داشته باشید (همان‌هایی که برای ساخت APK هم لازم‌اند):
+
+- `API_BASE_URL` : مثل `https://api.yourdomain.ir`
+- `API_TOKEN` : همان `API_ACCESS_TOKEN` سرور
+- `RUNFLARE_DEPLOY_HOOK` (اختیاری): لینک Deploy Hook پنل Runflare، اگر موجود است
+
+اگر این Secretها هنوز تنظیم نشده باشند، workflow با یک پیام اطلاع‌رسانی (notice) رد می‌شود و بقیهٔ چک‌ها سبز می‌مانند. اجرای دستی از تب Actions → «Runflare Post-Deploy Smoke Test» → Run workflow هم ممکن است.
+
+> نکته: چون Runflare خودش دیپلوی را انجام می‌دهد، این workflow سالم بودن سرویس و مسیرهای اصلی را بعد از هر push بررسی می‌کند. برای اطمینان از اینکه نسخهٔ جدید واقعاً بالا آمده، لاگ دیپلوی همان push را در پنل Runflare ببینید.
+
+### اجرای دستی smoke test
 
 اسکریپت `deploy_smoke_test.py` فقط با کتابخانهٔ استاندارد پایتون کار می‌کند. جای `<TOKEN>` همان `API_ACCESS_TOKEN` است.
 
@@ -114,7 +142,7 @@ python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.i
 
 ---
 
-## مرحله ۷: پر کردن تاریخچه و بک‌تست
+## مرحله ۶: پر کردن تاریخچه و بک‌تست
 
 یک‌بار تاریخچهٔ روزانه (`market_history`) را پر کنید (قابل ادامه؛ هر نماد تمام‌شده در `backfill_progress` ثبت می‌شود):
 
@@ -132,12 +160,13 @@ python3 backend/scripts/backtest.py --db /data/bourse.db --out backend/scripts/b
 
 ---
 
-## مرحله ۸: ساخت و نصب اپلیکیشن اندروید
+## مرحله ۷: ساخت و نصب اپلیکیشن اندروید
 
 1. در GitHub مخزن → Settings → Secrets and variables → Actions این ۵ Secret را ثبت کنید:
    `KEYSTORE_BASE64`، `STORE_PASSWORD`، `KEY_PASSWORD` (alias=`upload`)، `API_BASE_URL` (مثل `https://api.yourdomain.ir`) و `API_TOKEN` (همان `API_ACCESS_TOKEN` سرور).
    اگر keystore ندارید، یک‌بار با `keytool -genkeypair -keystore upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000` بسازید، از آن و رمزها پشتیبان بگیرید و با `base64 -w0 upload-key.jks` مقدار `KEYSTORE_BASE64` را بسازید. keystore و رمزها را هرگز در Git قرار ندهید.
 2. workflow «Build Installable Android APK» را اجرا کنید (یا tag `v*` بزنید). APK امضاشدهٔ release از بخش Artifacts قابل دانلود است و با همان keystore ثابت روی نسخهٔ قبلی نصب می‌شود.
+   - در PRها فقط تست‌های واحد اندروید اجرا می‌شود و بخش APK امضاشده تا وقتی Secretها کامل نشده‌اند با پیام اطلاع‌رسانی رد (skip) می‌شود؛ روی `main` یا tag `v*` اگر هر یک از ۵ Secret نبود، build با خطای واضح قرمز می‌شود.
 3. اپ در نسخهٔ release به‌صورت پیش‌فرض Live است؛ آدرس سرور از `API_BASE_URL` و توکن از `API_TOKEN` داخل برنامه قرار می‌گیرد و در «کارنامه و سلامت ← سلامت API و سرور» هم قابل تغییر است.
 
 ---
@@ -146,6 +175,8 @@ python3 backend/scripts/backtest.py --db /data/bourse.db --out backend/scripts/b
 
 - **کندی نصب پکیج در بیلد:** در Build Args رانفلر، `PIP_INDEX_URL` را روی میرور ایرانی PyPI تنظیم کنید.
 - **بررسی سلامت بیلد قبل از دیپلوی:** workflow `.github/workflows/backend-verify.yml` با هر تغییر در `backend/` تست‌های پایتون و ساخت ایمیج Docker را بررسی می‌کند.
+- **دیپلوی خودکار انجام نشد؟** در پنل Runflare اتصال GitHub، شاخهٔ `main`، مسیر `Dockerfile` و گزینهٔ Auto Deploy را بررسی کنید و لاگ بیلد همان push را ببینید.
+- **workflow بعد از دیپلوی قرمز شد؟** خطای `deploy_smoke_test.py` را بخوانید (معمولاً health، توکن ناهماهنگ `API_TOKEN` با `API_ACCESS_TOKEN`، یا قطعی موقت TSETMC/کدال).
 - **گزارش مصرف دیسک:** پاسخ `/api/v1/system/health` شامل `storage` است: فضای آزاد/کل/درصد مصرف دیسک، حجم دیتابیس، حجم و تعداد پشتیبان‌های محلی، تعداد ردیف‌های تاریخچه و کارنامه.
 - **کارنامه:** `GET /api/v1/ledger/performance` آمار سطح بالا را فقط از `BUY_CANDIDATE` می‌سازد و تفکیک همهٔ actionها (`BUY_CANDIDATE`، `WAIT`، `NO_DATA` و…) را در `by_action` برمی‌گرداند؛ وضعیت برچسب «آزمایشی» در `experimental_label` است.
 - **استریم زنده SSE:** بک‌اند هدر `X-Accel-Buffering: no` را ارسال می‌کند تا رویدادهای زنده پشت پروکسی گیر نکنند.
