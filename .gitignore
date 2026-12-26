@@ -28,4 +28,13 @@ __pycache__/
 
 # Phase 3 deploy archive and local backtest outputs (real reports stay on the server/PC)
 salvia-deploy.zip
+salvia-deploy.zip.sha256
 backend/scripts/backtest_results/
+
+# Local databases / caches must never be committed
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
