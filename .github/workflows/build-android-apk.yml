@@ -17,8 +17,8 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
-    name: Test & Build Signed Release APK
+  test:
+    name: Test Android (unit tests)
     runs-on: ubuntu-latest
 
     steps:
@@ -62,7 +62,65 @@ jobs:
       - name: Run Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
+  build-apk:
+    name: Build Signed Release APK
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      # Release signing needs 5 GitHub Secrets. On pull requests the signed APK is
+      # skipped (so code PRs stay green before secrets are configured); on push to
+      # main/master or a version tag the build FAILS loudly when any secret is missing.
+      - name: Check release secrets
+        id: secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD API_BASE_URL API_TOKEN; do
+            if [ -z "${!name:-}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              echo "::notice title=Signed release APK skipped::Missing GitHub Secrets:$missing. Unit tests ran and this PR stays green; add all 5 secrets (Settings -> Secrets and variables -> Actions) before merging so main/tag builds can sign the APK."
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error title=Missing GitHub Secrets::Missing GitHub Secrets:$missing. Add KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (alias upload), API_BASE_URL and API_TOKEN in Settings -> Secrets and variables -> Actions."
+              exit 1
+            fi
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build Signed Release APK (fixed upload keystore from Secrets)
+        if: steps.secrets.outputs.ready == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -71,15 +129,6 @@ jobs:
           API_TOKEN: ${{ secrets.API_TOKEN }}
         run: |
           set -euo pipefail
-          missing=""
-          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_PASSWORD API_BASE_URL API_TOKEN; do
-            if [ -z "${!name:-}" ]; then missing="$missing $name"; fi
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::Missing GitHub Secrets:$missing"
-            echo "Add KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (alias upload), API_BASE_URL and API_TOKEN in Settings -> Secrets and variables -> Actions."
-            exit 1
-          fi
           # Fixed upload keystore: decoded to a temp path, never committed to the repo.
           # The same key must be used for every release so the new APK installs over the old one.
           KEYSTORE_FILE="$RUNNER_TEMP/upload-key.jks"
@@ -91,12 +140,14 @@ jobs:
           ls -lh "$APK_PATH"
 
       - name: Collect Installable APK Artifacts
+        if: steps.secrets.outputs.ready == 'true'
         run: |
           mkdir -p release-apks
           cp app/build/outputs/apk/release/app-release.apk release-apks/iniki-vase-baba-release.apk
           ls -lh release-apks/
 
       - name: Upload APK Artifact
+        if: steps.secrets.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: iniki-vase-baba-apk
@@ -104,7 +155,7 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release on Version Tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.secrets.outputs.ready == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: release-apks/*.apk
