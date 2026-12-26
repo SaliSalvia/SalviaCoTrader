@@ -1,0 +1,166 @@
+name: Runflare Post-Deploy Smoke Test
+
+# Runflare is connected directly to this repository: every push to `main` deploys automatically.
+# This workflow verifies each automatic deploy. It never deploys by itself unless the optional
+# RUNFLARE_DEPLOY_HOOK secret is set (for panels that expose a deploy webhook).
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "docker-compose.yml"
+      - ".github/workflows/runflare-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runflare-post-deploy-main
+  cancel-in-progress: true
+
+jobs:
+  post-deploy-smoke:
+    name: Verify Runflare deploy (health + smoke test)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Trigger deploy hook (optional)
+        env:
+          RUNFLARE_DEPLOY_HOOK: ${{ secrets.RUNFLARE_DEPLOY_HOOK }}
+        run: |
+          set -euo pipefail
+          if [ -n "${RUNFLARE_DEPLOY_HOOK:-}" ]; then
+            curl -fsS -m 30 -X POST "$RUNFLARE_DEPLOY_HOOK" > /dev/null
+            echo "Deploy hook triggered (RUNFLARE_DEPLOY_HOOK is set)."
+          else
+            echo "No RUNFLARE_DEPLOY_HOOK secret; relying on Runflare GitHub auto-deploy."
+          fi
+
+      - name: Wait for the NEW process, then run post-deploy smoke test
+        env:
+          API_BASE_URL: ${{ secrets.API_BASE_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          WAIT_TIMEOUT_SECONDS: "420"
+          POLL_INTERVAL_SECONDS: "15"
+          EVENT_NAME: ${{ github.event_name }}
+          PUSHED_AT: ${{ github.event.repository.pushed_at }}
+        run: |
+          set -euo pipefail
+          if [ -z "${API_BASE_URL:-}" ] || [ -z "${API_TOKEN:-}" ]; then
+            echo "::notice title=Post-deploy smoke test skipped::Set API_BASE_URL and API_TOKEN in Settings -> Secrets and variables -> Actions to enable automatic verification after each Runflare deploy."
+            exit 0
+          fi
+
+          HEALTH_URL="${API_BASE_URL%/}/api/v1/system/health"
+          export HEALTH_URL
+
+          # The old deployment can still answer /system/health while Runflare builds the new one.
+          # So capture process_started_at_utc first, then wait until the health endpoint reports
+          # a DIFFERENT start time (the new process). Only then run the smoke test.
+          # PUSHED_AT is GitHub's server-side push time: any process that started AFTER it is new.
+          # A manual workflow_dispatch run has no push time, so it only waits for a healthy service.
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.request
+          from datetime import datetime, timezone
+
+          health_url = os.environ["HEALTH_URL"]
+          timeout = float(os.environ.get("WAIT_TIMEOUT_SECONDS", "420"))
+          interval = float(os.environ.get("POLL_INTERVAL_SECONDS", "15"))
+
+
+          def fetch_health():
+              try:
+                  with urllib.request.urlopen(health_url, timeout=10) as resp:
+                      data = json.loads(resp.read().decode("utf-8", "replace"))
+                      return data if isinstance(data, dict) else None
+              except Exception:
+                  return None
+
+
+          def parse_iso(value):
+              if not isinstance(value, str) or not value:
+                  return None
+              try:
+                  dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                  return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+              except ValueError:
+                  return None
+
+
+          pushed_at = parse_iso(os.environ.get("PUSHED_AT", ""))
+          event_name = os.environ.get("EVENT_NAME", "push")
+          deadline = time.monotonic() + timeout
+
+          if event_name == "workflow_dispatch" or pushed_at is None:
+              print("Manual run (no push time): waiting only for a healthy service; cannot compare process start time.")
+              attempt = 0
+              while time.monotonic() < deadline:
+                  attempt += 1
+                  data = fetch_health()
+                  if data and data.get("status") == "ok":
+                      print(f"Service is healthy (attempt {attempt}).")
+                      sys.exit(0)
+                  remaining = int(max(0, deadline - time.monotonic()))
+                  print(f"Attempt {attempt}: service not healthy yet ({remaining}s left)...")
+                  time.sleep(min(interval, max(0, deadline - time.monotonic())))
+              print("::error title=Deployment is not healthy::No healthy response from the health endpoint before the timeout. Check the Runflare deployment log.")
+              sys.exit(1)
+
+          current = fetch_health()
+          if current and current.get("status") == "ok":
+              old_started = current.get("process_started_at_utc") or ""
+          else:
+              old_started = None
+
+          if old_started:
+              old_dt = parse_iso(old_started)
+              if old_dt and old_dt >= pushed_at:
+                  print(f"Deployment already replaced before this check: process_started_at_utc={old_started} is not older than push time {pushed_at.isoformat()}.")
+                  sys.exit(0)
+              print(f"Old process is still serving: process_started_at_utc={old_started} (push time {pushed_at.isoformat()}). Waiting for it to change...")
+          elif old_started == "":
+              print("Old app version has no process_started_at_utc in health. Waiting for the new process to report it...")
+          else:
+              print("Service is not reachable right now. Waiting for the new process (started after the push) to come up...")
+
+          attempt = 0
+          while time.monotonic() < deadline:
+              attempt += 1
+              data = fetch_health()
+              healthy = bool(data) and data.get("status") == "ok"
+              started = (data or {}).get("process_started_at_utc") or ""
+              started_dt = parse_iso(started)
+              replaced = False
+              if healthy and started_dt is not None:
+                  if old_started is None:
+                      # Unreachable at start: accept only a process that started after the push.
+                      replaced = started_dt.timestamp() >= pushed_at.timestamp()
+                  elif old_started == "":
+                      # Old app version did not expose start time; a valid value proves the new version.
+                      replaced = True
+                  else:
+                      replaced = started != old_started
+              if replaced:
+                  print(f"New process is live after {attempt} attempt(s): process_started_at_utc {old_started!r} -> {started}")
+                  sys.exit(0)
+              remaining = int(max(0, deadline - time.monotonic()))
+              print(f"Attempt {attempt}: new process not live yet (healthy={healthy}, process_started_at_utc={started!r}, {remaining}s left)...")
+              time.sleep(min(interval, max(0, deadline - time.monotonic())))
+          print("::error title=New version did not replace the old process::Timed out waiting for health to report a new process_started_at_utc. The old process (or no process) still answers. Check the Runflare deployment log for this push, then re-run this workflow.")
+          sys.exit(1)
+          PY
+
+          echo "New process confirmed. Running smoke test against the new version..."
+          # Read-only checks (health, process start time, disk report, TSETMC/Codal status from the server, 401 without token, ledger per-action).
+          python3 backend/scripts/deploy_smoke_test.py --base-url "$API_BASE_URL" --token "$API_TOKEN"

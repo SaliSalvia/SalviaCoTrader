@@ -11,6 +11,9 @@ router = APIRouter(tags=["system"])
 
 _DEFAULT_PROVIDERS = ("tsetmc", "brsapi", "codal", "commodities", "news_search", "ai_engine")
 _VALID_STATUSES = {"CONNECTED", "DELAYED", "RATE_LIMITED", "FAILED"}
+# Captured once when this process loads the module. The post-deploy workflow waits for
+# this value to change before running the smoke test, so it never tests the old process.
+_PROCESS_STARTED_AT_UTC = utc_now_iso()
 
 
 def _stop_loss_health() -> StopLossHealthDto:
@@ -81,5 +84,6 @@ async def get_system_health() -> SystemHealthDto:
         storage=get_storage_report(),
         providers=providers,
         stop_loss=_stop_loss_health(),
+        process_started_at_utc=_PROCESS_STARTED_AT_UTC,
         checked_at_utc=utc_now_iso(),
     )

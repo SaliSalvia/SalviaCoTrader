@@ -140,7 +140,8 @@ python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.i
 - `backend/scripts/backtest.py` : بک‌تست Walk-Forward فقط‌خواندنی، جدا از سرور
 - `backend/scripts/make_fixture_db.py` : ساخت پایگاه دادهٔ ساختگی برای آزمون خط لولهٔ بک‌تست (اعداد آن واقعی نیست)
 - `backend/scripts/deploy_smoke_test.py` : آزمون سلامت استقرار، احراز هویت و ماندگاری داده بعد از restart
-- `make_deploy_zip.sh` : ساخت `salvia-deploy.zip` و فایل `sha256` برای آپلود در Runflare
+- `make_deploy_zip.sh` : ساخت `salvia-deploy.zip` و فایل `sha256` برای آپلود دستی در Runflare (روش جایگزین)
+- `.github/workflows/runflare-deploy.yml` : بررسی خودکار سلامت و smoke test بعد از هر دیپلوی خودکار Runflare روی `main`
 - کارنامه: بازده ۵/۲۰/۶۰ روزه از پایانی همان روز معاملاتی، ثبت برخورد هدف/حد ضرر، آمار جدا برای `BUY_CANDIDATE` و `WAIT/NO_DATA`
 - بودجهٔ دیسک: پشتیبان محلی حداکثر ۳ نسخه، لاگ چرخشی، گزارش مصرف دیسک در `/api/v1/system/health`
 
@@ -162,12 +163,12 @@ python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.i
 - **سرور:** FastAPI و SQLite
 - **داده:** TSETMC و Codal
 - **امنیت:** توکن Bearer
-- **استقرار:** Docker روی Runflare
+- **استقرار:** Docker روی Runflare با دیپلوی خودکار از GitHub روی `main`
 
 ## 🚀 راه‌اندازی
 
-1. سرور را طبق [راهنمای استقرار](DEPLOY_RUNFLARE.md) بالا بیاورید.
-2. تنظیمات امن را در GitHub Secrets ثبت کنید.
+1. مخزن GitHub را در Runflare به شاخهٔ `main` وصل کنید تا هر مرج خودکار دیپلوی شود؛ جزئیات در [راهنمای استقرار](DEPLOY_RUNFLARE.md).
+2. تنظیمات امن را در GitHub Secrets ثبت کنید (`API_BASE_URL`، `API_TOKEN` و ۳ Secret امضای APK؛ به‌علاوهٔ `RUNFLARE_DEPLOY_HOOK` اگر پنل Deploy Hook دارد).
 3. فایل APK را از بخش Actions دریافت و روی گوشی نصب کنید.
 
 ---
