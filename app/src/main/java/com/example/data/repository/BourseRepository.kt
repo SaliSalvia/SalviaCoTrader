@@ -226,11 +226,22 @@ class BourseRepository(
                     isLiveMode = true,
                     serverUrl = settings.serverBaseUrl,
                     diskFreeGb = body.diskFreeGb,
-                    overallMessageFa = "اتصال زنده به سرور FastAPI برقرار و تایید شد.",
+                    overallMessageFa = if (body.detailVisible) {
+                        "اتصال زنده به سرور FastAPI برقرار و تایید شد."
+                    } else {
+                        "اتصال زنده برقرار شد؛ جزئیات سلامت پنهان است چون توکن API برنامه با سرور هم‌خوانی ندارد."
+                    },
                     providers = mappedProviders,
                     stopLossMessageFa = body.stopLoss?.messageFa,
                     stopLossUncoveredCount = body.stopLoss?.uncoveredLots ?: 0,
-                    dataNoteFa = "منبع: سرور FastAPI (${settings.serverBaseUrl})"
+                    dataNoteFa = "منبع: سرور FastAPI (${settings.serverBaseUrl})",
+                    backendVersion = body.version,
+                    detailVisible = body.detailVisible,
+                    dbSizeMb = body.storage?.dbSizeMb ?: 0.0,
+                    localBackupCount = body.storage?.localBackupCount ?: 0,
+                    backupsSizeMb = body.storage?.backupsSizeMb ?: 0.0,
+                    marketHistoryRows = body.storage?.marketHistoryRows ?: 0,
+                    symbolsWithHistory = body.storage?.symbolsWithHistory ?: 0
                 )
             } else if (response.code() == 401 || response.code() == 403) {
                 failedHealth(

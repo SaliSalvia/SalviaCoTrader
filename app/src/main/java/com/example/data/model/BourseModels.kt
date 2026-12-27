@@ -149,7 +149,7 @@ data class SignalView(
     val reasons: List<String> = emptyList(),
     val blockers: List<SignalBlockerView> = emptyList(),
     val status: String = "EXPERIMENTAL",
-    val engineVersion: String = "2.2.0",
+    val engineVersion: String = "2.3.0",
     val dataSource: String = ""
 )
 
@@ -440,5 +440,12 @@ data class SystemHealthSnapshot(
     val providers: List<ProviderHealthItem>,
     val stopLossMessageFa: String? = null,
     val stopLossUncoveredCount: Int = 0,
-    val dataNoteFa: String? = null
+    val dataNoteFa: String? = null,
+    val backendVersion: String = "",
+    val detailVisible: Boolean = true,
+    val dbSizeMb: Double = 0.0,
+    val localBackupCount: Int = 0,
+    val backupsSizeMb: Double = 0.0,
+    val marketHistoryRows: Int = 0,
+    val symbolsWithHistory: Int = 0
 )

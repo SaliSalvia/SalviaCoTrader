@@ -66,11 +66,25 @@ data class StopLossHealthDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class StorageReportDto(
+    @Json(name = "disk_free_gb") val diskFreeGb: Double = 0.0,
+    @Json(name = "db_size_mb") val dbSizeMb: Double = 0.0,
+    @Json(name = "local_backup_count") val localBackupCount: Int = 0,
+    @Json(name = "backups_size_mb") val backupsSizeMb: Double = 0.0,
+    @Json(name = "market_history_rows") val marketHistoryRows: Int = 0,
+    @Json(name = "symbols_with_history") val symbolsWithHistory: Int = 0,
+    @Json(name = "ledger_rows") val ledgerRows: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
 data class SystemHealthDto(
     @Json(name = "status") val status: String = "ok",
     @Json(name = "disk_free_gb") val diskFreeGb: Double = 0.0,
     @Json(name = "providers") val providers: List<HealthProviderDto> = emptyList(),
     @Json(name = "stop_loss") val stopLoss: StopLossHealthDto? = null,
+    @Json(name = "storage") val storage: StorageReportDto? = null,
+    @Json(name = "version") val version: String = "",
+    @Json(name = "detail_visible") val detailVisible: Boolean = true,
     @Json(name = "checked_at_utc") val checkedAtUtc: String = ""
 )
 
@@ -189,7 +203,7 @@ data class SseSignalDto(
     @Json(name = "reasons") val reasons: List<String> = emptyList(),
     @Json(name = "blockers") val blockers: List<SseSignalBlockerDto> = emptyList(),
     @Json(name = "status") val status: String = "EXPERIMENTAL",
-    @Json(name = "engine_version") val engineVersion: String = "2.2.0",
+    @Json(name = "engine_version") val engineVersion: String = "2.3.0",
     @Json(name = "data_source") val dataSource: String = ""
 )
 
@@ -521,7 +535,9 @@ class FastApiClientFactory(
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        // Portfolios with many holdings serialise Codal calls (>=2.6s apart), so allow
+        // up to 90s for regular REST responses; live SSE scanning uses its own 600s client.
+        .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
         .addInterceptor(AuthInterceptor { apiToken })
         .build()
@@ -542,6 +558,9 @@ class FastApiClientFactory(
             "https://$trimmed"
         }
         val parsed = withScheme.toHttpUrlOrNull() ?: return null
+        // Release builds embed the bearer token, so cleartext HTTP is refused there.
+        // Debug builds may still use http:// for a local development server.
+        if (!BuildConfig.DEBUG && parsed.scheme != "https") return null
         return parsed.toString().trimEnd('/') + "/"
     }
 
