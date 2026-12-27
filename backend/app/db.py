@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 from .config import get_settings
-from .utils import normalize_ticker_key, utc_now, utc_now_iso
+from .utils import normalize_ticker_key, sanitize_error_text, utc_now, utc_now_iso
 
 _DB_LOCK = threading.RLock()
 
@@ -896,6 +896,8 @@ def record_provider_health(
     error: Optional[str] = None,
 ) -> None:
     now_iso = utc_now_iso()
+    # Defense in depth: never persist API keys / bot tokens / full query strings.
+    safe_error = sanitize_error_text(error) if error else None
     with db_conn() as conn:
         existing = conn.execute(
             "SELECT daily_quota_used, last_success_utc FROM provider_health WHERE provider_id = ?",
@@ -915,7 +917,7 @@ def record_provider_health(
                 last_success_utc = excluded.last_success_utc,
                 last_error = excluded.last_error
             """,
-            (provider_id, status, latency_ms, quota, last_ok, error),
+            (provider_id, status, latency_ms, quota, last_ok, safe_error),
         )
 
 
@@ -1030,22 +1032,25 @@ def prune_local_backups(max_keep: int = 3, directory: Optional[str] = None) -> i
 def create_compressed_backup() -> str:
     """Create a consistent SQLite WAL snapshot compressed with gzip in BACKUP_DIR."""
     src_path = get_db_path()
-    stamp = utc_now().strftime("%Y%m%d_%H%M%S")
+    stamp = utc_now().strftime("%Y%m%d_%H%M%S_%f")
     tmp_dir = _backup_dir(create=True)
     snapshot_path = tmp_dir / f"bourse_snapshot_{stamp}.db"
     gz_path = tmp_dir / f"bourse_backup_{stamp}.db.gz"
-    with _DB_LOCK:
-        src = sqlite3.connect(src_path, timeout=15.0)
-        dst = sqlite3.connect(str(snapshot_path))
-        try:
-            src.backup(dst)
-        finally:
-            dst.close()
-            src.close()
-    with open(snapshot_path, "rb") as f_in, gzip.open(gz_path, "wb") as f_out:
-        shutil.copyfileobj(f_in, f_out)
     try:
-        os.remove(snapshot_path)
-    except OSError:
-        pass
+        with _DB_LOCK:
+            src = sqlite3.connect(src_path, timeout=15.0)
+            dst = sqlite3.connect(str(snapshot_path))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+        with open(snapshot_path, "rb") as f_in, gzip.open(gz_path, "wb") as f_out:
+            shutil.copyfileobj(f_in, f_out)
+    finally:
+        try:
+            if snapshot_path.exists():
+                os.remove(snapshot_path)
+        except OSError:
+            pass
     return str(gz_path)

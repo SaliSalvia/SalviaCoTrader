@@ -249,6 +249,22 @@ def stable_hash(value: str, length: int = 16) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:length]
 
 
+_URL_QUERY_RE = re.compile(r"(https?://[^\s'\"<>?]+)\?[^\s'\"<>]*")
+_QUERY_SECRET_RE = re.compile(r"([?&](?:key|api_key|apikey|token|access_token)=)[^&\s'\"]+", re.IGNORECASE)
+_BALE_TOKEN_RE = re.compile(r"(bot)\d+:[A-Za-z0-9_-]+")
+_BEARER_RE = re.compile(r"(Bearer)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
+
+
+def sanitize_error_text(value: object, max_len: int = 180) -> str:
+    """Strip API keys, bot tokens and query strings from error text before storing/logging it."""
+    text = str(value or "")
+    text = _URL_QUERY_RE.sub(r"\1?[redacted]", text)
+    text = _QUERY_SECRET_RE.sub(r"\1[redacted]", text)
+    text = _BALE_TOKEN_RE.sub(r"\1[redacted]", text)
+    text = _BEARER_RE.sub(r"\1 [redacted]", text)
+    return text[:max_len]
+
+
 def safe_div(numerator: float, denominator: float, default: float = 0.0) -> float:
     if denominator == 0 or denominator is None:
         return default

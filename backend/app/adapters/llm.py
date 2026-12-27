@@ -24,7 +24,7 @@ import httpx
 
 from ..config import get_settings
 from ..db import record_provider_health
-from ..utils import normalize_persian
+from ..utils import normalize_persian, sanitize_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +179,9 @@ class DualPathLLMAdapter:
             # Rejected: at least one number was not in the input payload.
             record_provider_health("ai_engine", "DELAYED", error="numeric_validation_failed")
         else:
-            record_provider_health("ai_engine", "CONNECTED", 5, error=None)
+            # No LLM answered: the deterministic Persian template is used, so the AI
+            # engine is NOT reported as CONNECTED (honest health telemetry).
+            record_provider_health("ai_engine", "DELAYED", error="deterministic_fallback")
         for chunk in _chunk_text(build_deterministic_explanation(payload)):
             yield chunk
 
@@ -219,8 +221,9 @@ class DualPathLLMAdapter:
                     return text
             record_provider_health("ai_engine", "DELAYED", latency, error=f"Gemini HTTP {resp.status_code}")
         except Exception as exc:
-            logger.debug("Gemini call failed, falling back: %s", exc)
-            record_provider_health("ai_engine", "DELAYED", error=str(exc)[:140])
+            safe_error = sanitize_error_text(exc, 140)
+            logger.debug("Gemini call failed, falling back: %s", safe_error)
+            record_provider_health("ai_engine", "DELAYED", error=safe_error)
         return ""
 
     async def _call_openai_text(
@@ -261,6 +264,7 @@ class DualPathLLMAdapter:
                     return text
             record_provider_health("ai_engine", "DELAYED", latency, error=f"Domestic AI HTTP {resp.status_code}")
         except Exception as exc:
-            logger.debug("Domestic AI fallback failed: %s", exc)
-            record_provider_health("ai_engine", "DELAYED", error=str(exc)[:140])
+            safe_error = sanitize_error_text(exc, 140)
+            logger.debug("Domestic AI fallback failed: %s", safe_error)
+            record_provider_health("ai_engine", "DELAYED", error=safe_error)
         return ""

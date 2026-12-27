@@ -24,10 +24,13 @@ import sys
 import time
 import urllib.error
 import urllib.parse
+import re
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Tuple
+
+_SECRET_QUERY_RE = re.compile(r"([?&](?:key|api_key|apikey|token|access_token)=)[^&\s'\"]+", re.IGNORECASE)
 
 DEFAULT_CODES = [
     "46348559193224090",  # فولاد
@@ -79,21 +82,25 @@ def _fetch(url: str, headers: Dict[str, str], timeout: float = 20.0) -> Tuple[in
             pass
         return int(exc.code), body, f"HTTP {exc.code}"
     except Exception as exc:  # network / DNS / TLS / timeout
-        return 0, None, f"{type(exc).__name__}: {exc}"
+        # Never persist API keys embedded in URLs (BrsApi ?key=...) into fixture files.
+        safe_exc = _SECRET_QUERY_RE.sub(r"\1[redacted]", f"{type(exc).__name__}: {exc}")
+        return 0, None, safe_exc
 
 
 def _save(out_dir: Path, filename: str, url: str, status: int, payload: Any, error: str) -> bool:
     out_dir.mkdir(parents=True, exist_ok=True)
+    safe_url = _SECRET_QUERY_RE.sub(r"\1[redacted]", url)
+    safe_error = _SECRET_QUERY_RE.sub(r"\1[redacted]", error) if error else error
     record = {
         "captured_at_utc": _utc_now(),
-        "request_url": url,
+        "request_url": safe_url,
         "http_status": status,
-        "error": error or None,
+        "error": safe_error or None,
         "payload": payload,
     }
     (out_dir / filename).write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
     ok = status == 200 and not error
-    print(f"[{'OK' if ok else 'FAIL'}] {filename} (HTTP {status}){' ' + error if error else ''}")
+    print(f"[{'OK' if ok else 'FAIL'}] {filename} (HTTP {status}){' ' + safe_error if safe_error else ''}")
     return ok
 
 

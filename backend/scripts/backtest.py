@@ -67,6 +67,7 @@ from app.adapters.tsetmc import CandleBar, MarketSnapshot  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.engines.fundamental import FundamentalReport  # noqa: E402
 from app.engines.hot_picks import INDEX_INS_CODE  # noqa: E402
+from app.schemas import ENGINE_VERSION  # noqa: E402
 from app.engines.rumor_verifier import VerifiedNewsReport  # noqa: E402
 from app.engines.signal_engine import (  # noqa: E402
     evaluate_signal,
@@ -1034,7 +1035,7 @@ def run_backtest(
     report: Dict[str, Any] = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "db_path": str(Path(db_path).resolve()),
-        "engine_version": "2.2.0",
+        "engine_version": ENGINE_VERSION,
         "read_only": True,
         "synthetic_disclaimer_fa": synthetic_disclaimer,
         "rules": {

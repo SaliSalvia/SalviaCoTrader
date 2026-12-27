@@ -478,7 +478,7 @@ class TestContractWeightsAndHonesty(unittest.TestCase):
         self.assertIsNone(data["hit_rate"])
         self.assertIsNone(data["expectancy"])
         self.assertEqual(data["status"], "EXPERIMENTAL")
-        self.assertEqual(data["engine_version"], "2.2.0")
+        self.assertEqual(data["engine_version"], "2.3.0")
         self.assertLessEqual(len(data["reasons"]), 3)
         self.assertGreater(len(data["reasons"]), 0)
         self.assertEqual(len(data["entry_zone_rial"]), 2)
@@ -639,7 +639,7 @@ class TestHotPicksEngineIntegration(unittest.TestCase):
             self.assertEqual([c.ticker for c in cards], ["فولاد"])
             card = cards[0]
             self.assertEqual(card.signal.action, "BUY_CANDIDATE")
-            self.assertEqual(card.signal.engine_version, "2.2.0")
+            self.assertEqual(card.signal.engine_version, "2.3.0")
             self.assertIsNone(card.signal.sample_size)
             self.assertEqual(card.target_rial, 1130)  # real swing pivot
             self.assertGreaterEqual(card.risk_reward_ratio, 1.5)
@@ -687,7 +687,7 @@ class TestLlmExplainerOnly(unittest.TestCase):
 
     def _payload(self) -> dict:
         return {
-            "engine_version": "2.2.0",
+            "engine_version": "2.3.0",
             "regime": {
                 "state": "BULLISH",
                 "title_fa": "رژیم بازار: صعودی/مجاز",

@@ -555,8 +555,8 @@ class TestApiPhase1(_TempDbMixin, unittest.TestCase):
             self.assertIsNone(body2["stop_loss_rial"])
             self.assertEqual(body2["stop_loss_status"], "unavailable")
 
-            # Health reports the uncovered lot
-            health = client.get("/api/v1/system/health").json()
+            # Health reports the uncovered lot (detailed telemetry requires the token)
+            health = client.get("/api/v1/system/health", headers=headers).json()
             self.assertEqual(health["stop_loss"]["active_lots"], 2)
             self.assertEqual(health["stop_loss"]["covered_lots"], 1)
             self.assertEqual(health["stop_loss"]["uncovered_lot_ids"], [body2["id"]])
@@ -733,6 +733,54 @@ class TestApiPhase1(_TempDbMixin, unittest.TestCase):
         entry_again = db.list_ledger_entries(limit=5)[0]
         self.assertEqual(entry_again["eval_5d_return_pct"], expected_5d)
         self.assertEqual(entry_again["benchmark_20d_pct"], 5.0)
+
+
+class TestSanitizeErrorText(unittest.TestCase):
+    def test_sanitizer_removes_query_keys_bot_tokens_and_bearer_values(self) -> None:
+        raw = (
+            "Client error '403 Forbidden' for url 'https://BrsApi.ir/Api/Tsetmc/AllSymbols.php?key=SUPER_SECRET' "
+            "via bot123456789:AAH-secret_bot_token and Authorization: Bearer abc.def-123"
+        )
+        cleaned = utils.sanitize_error_text(raw)
+        self.assertNotIn("SUPER_SECRET", cleaned)
+        self.assertNotIn("123456789:AAH-secret_bot_token", cleaned)
+        self.assertNotIn("abc.def-123", cleaned)
+        self.assertIn("[redacted]", cleaned)
+        self.assertNotIn("SUPER_SECRET", utils.sanitize_error_text("https://x.ir/api?token=tok123&a=1"))
+        self.assertLessEqual(len(utils.sanitize_error_text("x" * 500)), 180)
+
+
+@unittest.skipUnless(HAS_THIRD_PARTY, "Requires httpx/cachetools/pydantic installed")
+class TestTsetmcSnapshotRegression(unittest.TestCase):
+    def test_direct_snapshot_daily_change_uses_previous_price_as_denominator(self) -> None:
+        from app.adapters.tsetmc import TsetmcAdapter
+
+        adapter = TsetmcAdapter()
+        adapter._market_cache["watch"] = []  # watch cache hit (empty) -> force direct fallback
+
+        async def fake_get_json(url: str, provider_id: str):
+            if "GetInstrumentInfo" in url:
+                return {"instrumentInfo": {"lVal18AFC": "فولاد", "lVal30": "فولاد مبارکه", "baseVol": 100}}
+            if "GetClosingPriceInfo" in url:
+                return {
+                    "closingPriceInfo": {
+                        "pClosing": 1050,
+                        "pDrCotVal": 1100,
+                        "priceYesterday": 1000,
+                        "qTotTran5J": 500,
+                        "zTotTran": 10,
+                        "dEven": 14051002,
+                    }
+                }
+            return None  # clientType enrichment unavailable
+
+        adapter._get_json = fake_get_json  # type: ignore[method-assign]
+        snap = asyncio.run(adapter.fetch_symbol_snapshot("46348559193224090"))
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        # (1100 - 1000) / 1000 * 100 = +10.0% (the old buggy formula divided by 1.0 and returned 10000%).
+        self.assertEqual(snap.daily_change_pct, 10.0)
+        self.assertEqual(snap.yesterday_price_rial, 1000)
 
 
 if __name__ == "__main__":

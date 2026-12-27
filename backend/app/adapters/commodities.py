@@ -11,7 +11,7 @@ from cachetools import TTLCache
 
 from ..config import get_settings
 from ..db import record_provider_health
-from ..utils import normalize_persian
+from ..utils import normalize_persian, sanitize_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +81,7 @@ class CommoditiesAdapter:
                         "commodities", "CONNECTED", int((time.perf_counter() - t0) * 1000), increment_quota=1
                     )
             except Exception as exc:
-                safe_msg = str(exc).split("?", 1)[0][:160]
+                safe_msg = sanitize_error_text(exc, 160)
                 logger.warning("Commodities BrsApi fetch failed: %s", safe_msg)
                 record_provider_health("commodities", "DELAYED", error=safe_msg)
 

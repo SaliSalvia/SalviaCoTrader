@@ -16,7 +16,7 @@ from cachetools import TTLCache
 
 from ..config import get_settings
 from ..db import record_provider_health
-from ..utils import normalize_persian
+from ..utils import normalize_persian, sanitize_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +180,7 @@ class CodalAdapter:
             return CodalFetchResult(disclosures=results, verified=True)
         except Exception as exc:
             latency_ms = int((time.perf_counter() - t0) * 1000)
-            logger.warning("Codal query failed for %s: %s", ticker, exc)
-            record_provider_health("codal", "FAILED", latency_ms, error=str(exc)[:180])
+            safe_error = sanitize_error_text(exc)
+            logger.warning("Codal query failed for %s: %s", ticker, safe_error)
+            record_provider_health("codal", "FAILED", latency_ms, error=safe_error)
             return CodalFetchResult(disclosures=[], verified=False)

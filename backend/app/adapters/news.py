@@ -42,7 +42,7 @@ class NewsAdapter:
         settings = get_settings()
         items: List[RawNewsItem] = []
         t0 = time.perf_counter()
-        rss_headers = {"User-Agent": "BourseIntelligence/2.2 (+RSS Reader)"}
+        rss_headers = {"User-Agent": "BourseIntelligence/2.3 (+RSS Reader)"}
 
         async def _collect(client: httpx.AsyncClient) -> None:
             async def _fetch_one(feed_url: str) -> List[RawNewsItem]:
