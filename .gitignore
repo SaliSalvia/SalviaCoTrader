@@ -38,3 +38,10 @@ backend/scripts/backtest_results/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+
+# Signing material must never be committed
+*.keystore
+*.p12
+*.pfx
+upload-key.*
+release-apks/

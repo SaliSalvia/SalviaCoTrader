@@ -132,14 +132,21 @@ async def get_ledger_performance(
             )
         )
 
+    r20_buy = [
+        float(r["eval_20d_return_pct"])
+        for r in buy_rows
+        if r.get("eval_20d_return_pct") is not None
+    ]
     bench20 = [
         float(r["benchmark_20d_pct"])
         for r in buy_rows
-        if r.get("benchmark_20d_pct") is not None
+        if r.get("eval_20d_return_pct") is not None and r.get("benchmark_20d_pct") is not None
     ]
     avg_bench = _avg(bench20)
     avg_20 = overall["avg_20d_return_pct"]
-    alpha = round(avg_20 - avg_bench, 2) if overall["avg_20d_return_pct"] or bench20 else 0.0
+    # Alpha is only meaningful when BOTH the 20-day return and the benchmark exist;
+    # a real 0.0% return against the index is -benchmark, never a fake 0.0 alpha.
+    alpha = round(avg_20 - avg_bench, 2) if r20_buy and bench20 else 0.0
 
     return LedgerPerformanceResponse(
         total_recommendations=overall["total"],

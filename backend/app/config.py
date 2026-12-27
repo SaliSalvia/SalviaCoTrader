@@ -43,7 +43,7 @@ def _env_list(key: str, default: List[str]) -> List[str]:
 @dataclass(frozen=True)
 class Settings:
     app_name: str = "Bourse Intelligence API"
-    app_version: str = "2.2.0"
+    app_version: str = "2.3.0"
     api_prefix: str = "/api/v1"
     # Production deployments MUST set ENVIRONMENT=production explicitly and provide
     # API_ACCESS_TOKEN; startup refuses to run production without a token. When the

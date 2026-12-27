@@ -8,6 +8,7 @@ from typing import Optional
 import httpx
 
 from ..config import get_settings
+from ..utils import sanitize_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ class BaleAdapter:
                     )
             return resp.status_code == 200
         except Exception as exc:
-            logger.warning("Bale alert failed: %s", exc)
+            logger.warning("Bale alert failed: %s", sanitize_error_text(exc, 160))
             return False
 
     async def send_backup_file(self, gz_path: str, caption: str) -> bool:
@@ -59,5 +60,5 @@ class BaleAdapter:
                         resp = await client.post(url, data=payload, files=files)
                 return resp.status_code == 200
         except Exception as exc:
-            logger.warning("Bale backup upload failed: %s", exc)
+            logger.warning("Bale backup upload failed: %s", sanitize_error_text(exc, 160))
             return False

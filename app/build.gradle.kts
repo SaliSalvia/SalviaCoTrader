@@ -26,8 +26,8 @@ android {
     applicationId = "com.aistudio.bourseintel.krmxvp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "2.2.0"
+    versionCode = 3
+    versionName = "2.3.0"
 
     buildConfigField("String", "API_BASE_URL", escapeBuildConfigString(apiBaseUrl))
     buildConfigField("String", "API_TOKEN", escapeBuildConfigString(apiToken))
@@ -56,7 +56,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

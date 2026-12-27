@@ -129,6 +129,7 @@ fun LedgerAndHealthScreen(
                     rimColor = EmeraldAccent,
                     modifier = Modifier.testTag("ledger_summary_card")
                 ) {
+                    val hasEval = ledger.evaluatedCount > 0
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -141,8 +142,12 @@ fun LedgerAndHealthScreen(
                             fontWeight = FontWeight.ExtraBold
                         )
                         StatusPillBadge(
-                            text = "نرخ موفقیت: ${CurrencyFormatter.formatPercent(ledger.winRatePct, false)}",
-                            accentColor = EmeraldAccent
+                            text = if (hasEval) {
+                                "نرخ موفقیت: ${CurrencyFormatter.formatPercent(ledger.winRatePct, false)}"
+                            } else {
+                                "نرخ موفقیت: —"
+                            },
+                            accentColor = if (hasEval) EmeraldAccent else TextMuted
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -175,7 +180,6 @@ fun LedgerAndHealthScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    val hasEval = ledger.evaluatedCount > 0
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = "میانگین بازده (پس از ارزیابی روزهای معاملاتی)",
@@ -250,7 +254,7 @@ fun LedgerAndHealthScreen(
                         MetricKeyValueBox(
                             label = "آلفای سیستم نسبت به شاخص",
                             value = if (hasEval) CurrencyFormatter.formatPercent(ledger.alphaVsIndexPct) else "—",
-                            valueColor = EmeraldAccent,
+                            valueColor = pnlColor(ledger.alphaVsIndexPct),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -296,9 +300,13 @@ fun LedgerAndHealthScreen(
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = "برد ${CurrencyFormatter.formatPercent(item.winRatePct, false)}",
+                                        text = if (item.evaluated > 0) {
+                                            "برد ${CurrencyFormatter.formatPercent(item.winRatePct, false)}"
+                                        } else {
+                                            "برد —"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = EmeraldAccent,
+                                        color = if (item.evaluated > 0) EmeraldAccent else TextMuted,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
@@ -472,7 +480,7 @@ fun LedgerAndHealthScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "توکن دسترسی (API_TOKEN) هنگام ساخت برنامه از GitHub Secrets داخل آن قرار می‌گیرد و در درخواست‌ها به‌صورت هدر Authorization ارسال می‌شود.",
+                        text = "توکن دسترسی (API_TOKEN) هنگام ساخت برنامه از GitHub Secrets داخل آن قرار می‌گیرد و فقط به آدرس سرور https ثبت‌شده در همین بخش، به‌صورت هدر Authorization ارسال می‌شود.",
                         style = MaterialTheme.typography.labelSmall,
                         color = TextMuted
                     )
@@ -513,17 +521,18 @@ fun LedgerAndHealthScreen(
                         Button(
                             onClick = {
                                 val cleaned = urlInput.trim()
-                                if (cleaned.isEmpty() || !cleaned.contains('.')) {
-                                    urlError = "لطفاً آدرس معتبر مانند https://api.yourdomain.ir وارد کنید."
+                                val normalized = if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
+                                    cleaned
                                 } else {
-                                    val normalized = if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
-                                        cleaned
-                                    } else {
-                                        "https://$cleaned"
-                                    }
-                                    urlInput = normalized.trimEnd('/')
+                                    "https://$cleaned"
+                                }
+                                if (cleaned.isEmpty() || !cleaned.contains('.') || (!BuildConfig.DEBUG && !normalized.startsWith("https://"))) {
+                                    urlError = "برای امنیت توکن، آدرس سرور باید با https:// شروع شود (مثلاً https://api.yourdomain.ir)."
+                                } else {
+                                    val finalUrl = normalized.trimEnd('/')
+                                    urlInput = finalUrl
                                     urlError = null
-                                    onSaveServerUrl(urlInput)
+                                    onSaveServerUrl(finalUrl)
                                 }
                             },
                             modifier = Modifier
@@ -613,10 +622,21 @@ fun LedgerAndHealthScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "منبع داده: سرور FastAPI • آخرین بررسی: ${JalaliCalendar.formatEpochToJalaliDateTime(health.checkedAtEpoch)}",
+                        text = "منبع داده: سرور FastAPI" +
+                            (if (health.backendVersion.isNotBlank()) " • نسخه بک‌اند ${PersianNormalizer.toPersianDigits(health.backendVersion)}" else "") +
+                            " • آخرین بررسی: ${JalaliCalendar.formatEpochToJalaliDateTime(health.checkedAtEpoch)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = CyanBright
                     )
+                    if (!health.detailVisible) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "جزئیات سلامت پنهان است؛ توکن API برنامه باید با توکن سرور هم‌خوان باشد.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldBright,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     if (!health.stopLossMessageFa.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
@@ -647,6 +667,14 @@ fun LedgerAndHealthScreen(
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = EmeraldAccent
+                        )
+                    }
+                    if (health.detailVisible && (health.dbSizeMb > 0.0 || health.marketHistoryRows > 0 || health.localBackupCount > 0)) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "دیتابیس: ${PersianNormalizer.toPersianDigits(String.format("%.2f", health.dbSizeMb))} مگابایت • تاریخچه: ${PersianNormalizer.toPersianDigits(health.symbolsWithHistory.toString())} نماد / ${PersianNormalizer.toPersianDigits(health.marketHistoryRows.toString())} ردیف • پشتیبان محلی: ${PersianNormalizer.toPersianDigits(health.localBackupCount.toString())} فایل (${PersianNormalizer.toPersianDigits(String.format("%.2f", health.backupsSizeMb))} مگابایت)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
                         )
                     }
                 }

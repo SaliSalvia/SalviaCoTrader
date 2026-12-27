@@ -1,7 +1,7 @@
 {
   "_note": "نمونهٔ خروجی واقعی موتور کد (evaluate_signal) روی دادهٔ ساختگی آزمایشی (backend/tests/phase2_fixtures.py). دادهٔ بازار واقعی نیست؛ برچسب آزمایشی دارد. تاریخ‌ها نسبت به روز اجرا ساخته شده‌اند.",
   "_generated_for": "Phase 2 acceptance sample",
-  "engine_version": "2.2.0",
+  "engine_version": "2.3.0",
   "samples": {
     "buy_candidate": {
       "symbol": "فولاد",
@@ -27,7 +27,7 @@
       "sample_size": null,
       "hit_rate": null,
       "expectancy": null,
-      "engine_version": "2.2.0",
+      "engine_version": "2.3.0",
       "data_source": "tsetmc"
     },
     "wait_with_blockers": {
@@ -59,7 +59,7 @@
       "sample_size": null,
       "hit_rate": null,
       "expectancy": null,
-      "engine_version": "2.2.0",
+      "engine_version": "2.3.0",
       "data_source": "tsetmc"
     },
     "no_data": {
@@ -87,7 +87,7 @@
       "sample_size": null,
       "hit_rate": null,
       "expectancy": null,
-      "engine_version": "2.2.0",
+      "engine_version": "2.3.0",
       "data_source": "tsetmc"
     }
   }

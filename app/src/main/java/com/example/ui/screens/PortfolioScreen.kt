@@ -87,6 +87,7 @@ fun PortfolioScreen(
     onDeleteLot: (Long) -> Unit,
     onOpenSymbol: (String) -> Unit,
     onOpenEvidence: (EvidenceBundle) -> Unit,
+    isLiveMode: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var showAddForm by remember { mutableStateOf(lots.isEmpty()) }
@@ -142,7 +143,7 @@ fun PortfolioScreen(
                             color = TextSecondary
                         )
                         Text(
-                            text = "منبع داده: سرور FastAPI" + (summary.generatedAtEpoch?.let {
+                            text = (if (isLiveMode) "منبع داده: سرور FastAPI" else "منبع داده: شبیه‌ساز آزمایشی (فقط دیباگ)") + (summary.generatedAtEpoch?.let {
                                 " • آخرین به‌روزرسانی: ${JalaliCalendar.formatEpochToJalaliDateTime(it)}"
                             } ?: ""),
                             style = MaterialTheme.typography.labelSmall,

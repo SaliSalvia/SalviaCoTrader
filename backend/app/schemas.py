@@ -17,10 +17,17 @@ hourly horizon was removed in Phase 2 (no real hourly data exists).
 """
 from __future__ import annotations
 
-from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Annotated, List, Literal, Optional
+from pydantic import BaseModel, Field, StringConstraints
 
-ENGINE_VERSION = "2.2.0"
+ENGINE_VERSION = "2.3.0"
+
+# Safe identifier for upstream TSETMC URLs (letters, digits, underscore, hyphen only).
+InsCodeStr = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
+]
+ShortTextStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 
 NewsTier = Literal["OFFICIAL_CODAL", "CREDIBLE_MEDIA", "UNVERIFIED_RUMOR", "CONTRADICTED"]
 ImpactDir = Literal["POSITIVE", "NEGATIVE", "NEUTRAL"]
@@ -105,18 +112,23 @@ class SystemHealthDto(BaseModel):
     status: str = "ok"
     disk_free_gb: float = 0.0
     # Phase 3 disk budget report: disk free/total/used %, db size, row counts, local backups.
+    # Empty for anonymous callers; detailed telemetry needs a valid Bearer token.
     storage: dict = Field(default_factory=dict)
     providers: List[HealthProviderDto] = Field(default_factory=list)
     stop_loss: StopLossHealthDto = Field(default_factory=StopLossHealthDto)
+    # Backend release version (matches app versionName for a release).
+    version: str = ""
+    # True only when the detailed telemetry in this response is visible (authenticated).
+    detail_visible: bool = False
     # Time this server process started (UTC ISO-8601); changes on every deploy/restart.
     process_started_at_utc: str = ""
     checked_at_utc: str
 
 
 class AddPortfolioLotRequest(BaseModel):
-    ins_code: str = Field(..., min_length=1, max_length=64)
-    ticker: str = Field(..., min_length=1, max_length=40)
-    company_name: str = Field(..., min_length=1, max_length=160)
+    ins_code: InsCodeStr
+    ticker: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+    company_name: ShortTextStr
     quantity: int = Field(..., gt=0, le=10_000_000_000)
     buy_price_rial: int = Field(..., gt=0, le=10_000_000_000)
     notes: Optional[str] = Field(default=None, max_length=400)

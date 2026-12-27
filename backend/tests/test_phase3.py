@@ -6,15 +6,20 @@ All numbers in the ledger tests are hand-computed from the stored fixture candle
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
+import http.server
 import importlib.util
+import io
 import json
+import logging
 import os
 import stat
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -359,7 +364,7 @@ class TestLedgerJobPhase3(_DbTestBase):
             "id": "buy-1", "source_type": "ANALYSIS", "ins_code": "555", "ticker": "فولاد",
             "role": "BUYER", "action_code": "BUY_CANDIDATE", "confluence_score": 80,
             "price_at_rec_rial": 10000, "stop_loss_rial": 8000, "target_rial": 11000,
-            "horizon": "SHORT", "engine_version": "2.2.0",
+            "horizon": "SHORT", "engine_version": "2.3.0",
             "created_at": "2026-12-16T08:00:00Z",
         })
         dates = self._seed_bars("555", created_d, self._standard_series())
@@ -385,7 +390,7 @@ class TestLedgerJobPhase3(_DbTestBase):
         self.assertEqual(entry["stop_hit"], 0)
         self.assertIsNone(entry["stop_hit_date"])
         self.assertEqual(entry["horizon"], "SHORT")
-        self.assertEqual(entry["engine_version"], "2.2.0")
+        self.assertEqual(entry["engine_version"], "2.3.0")
         self.assertIsNotNone(entry["evaluated_at"])
 
         # idempotency: a second run must not change anything (including evaluated_at)
@@ -496,17 +501,17 @@ class TestPhase3Api(_DbTestBase):
 
         return TestClient(create_app())
 
-    def _insert(self, entry_id: str, action: str, r20, horizon: str = "SHORT", target_hit=None, stop_hit=None):
+    def _insert(self, entry_id: str, action: str, r20, horizon: str = "SHORT", target_hit=None, stop_hit=None, bench=None):
         db.insert_ledger_entry({
             "id": entry_id, "source_type": "ANALYSIS", "ins_code": "700", "ticker": "فولاد",
             "role": "BUYER", "action_code": action, "confluence_score": 70,
             "price_at_rec_rial": 1000, "stop_loss_rial": 900, "target_rial": 1200,
-            "horizon": horizon, "engine_version": "2.2.0", "created_at": "2026-12-16T08:00:00Z",
+            "horizon": horizon, "engine_version": "2.3.0", "created_at": "2026-12-16T08:00:00Z",
         })
         with db.db_conn() as conn:
             conn.execute(
-                "UPDATE recommendation_ledger SET eval_5d_return_pct = ?, eval_20d_return_pct = ?, target_hit = ?, stop_hit = ? WHERE id = ?",
-                (r20, r20, target_hit, stop_hit, entry_id),
+                "UPDATE recommendation_ledger SET eval_5d_return_pct = ?, eval_20d_return_pct = ?, benchmark_20d_pct = ?, target_hit = ?, stop_hit = ? WHERE id = ?",
+                (r20, r20, bench, target_hit, stop_hit, entry_id),
             )
 
     def test_ledger_separates_buy_candidate_from_wait_and_reports_by_action(self) -> None:
@@ -542,6 +547,28 @@ class TestPhase3Api(_DbTestBase):
         for key in ("horizon", "engine_version", "target_hit", "stop_hit", "target_hit_date", "stop_hit_date", "evaluated_at"):
             self.assertIn(key, rec)
 
+    def test_ledger_alpha_is_negative_benchmark_when_real_return_is_zero(self) -> None:
+        # A genuine 0.0% 20-day return with a +5.0% index must report alpha = -5.0,
+        # not 0.0 (the old truthiness bug treated 0.0 as "no data").
+        self._insert("b1", "BUY_CANDIDATE", 0.0, bench=5.0)
+        headers = {"Authorization": f"Bearer {self.TOKEN}"}
+        with self._client() as client:
+            body = client.get("/api/v1/ledger/performance", headers=headers).json()
+        self.assertEqual(body["avg_20d_return_pct"], 0.0)
+        self.assertEqual(body["tedpix_20d_benchmark_pct"], 5.0)
+        self.assertEqual(body["alpha_vs_index_pct"], -5.0)
+
+    def test_add_lot_rejects_unsafe_ins_code(self) -> None:
+        headers = {"Authorization": f"Bearer {self.TOKEN}"}
+        base = {
+            "ticker": "فولاد", "company_name": "فولاد مبارکه",
+            "quantity": 10, "buy_price_rial": 1000,
+        }
+        with self._client() as client:
+            for bad in ("../../etc/passwd", "123?x=1", " ", "a/b"):
+                res = client.post("/api/v1/portfolio/lots", json={**base, "ins_code": bad}, headers=headers)
+                self.assertEqual(res.status_code, 422, msg=f"ins_code={bad!r} -> {res.status_code}")
+
     def test_experimental_label_flag_can_only_be_changed_by_env(self) -> None:
         os.environ["LEDGER_EXPERIMENTAL_LABEL"] = "false"
         _reset_settings_env()
@@ -554,6 +581,12 @@ class TestPhase3Api(_DbTestBase):
             os.environ.pop("LEDGER_EXPERIMENTAL_LABEL", None)
             _reset_settings_env()
 
+    def test_http_client_loggers_are_silenced_to_avoid_url_key_leaks(self) -> None:
+        from app import main as app_main  # noqa: F401  (importing configures logging)
+
+        self.assertGreaterEqual(logging.getLogger("httpx").level, logging.WARNING)
+        self.assertGreaterEqual(logging.getLogger("httpcore").level, logging.WARNING)
+
     def test_health_reports_disk_and_storage_budget(self) -> None:
         db.insert_ledger_entry({
             "id": "h1", "source_type": "ANALYSIS", "ins_code": "701", "ticker": "فولاد",
@@ -561,10 +594,25 @@ class TestPhase3Api(_DbTestBase):
             "price_at_rec_rial": 1000, "created_at": "2026-12-16T08:00:00Z",
         })
         db.upsert_market_history_rows("701", [{"date_int": 14050925, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0}])
+        headers = {"Authorization": f"Bearer {self.TOKEN}"}
         with self._client() as client:
-            resp = client.get("/api/v1/system/health")  # public endpoint, no token
-        self.assertEqual(resp.status_code, 200)
-        storage = resp.json()["storage"]
+            public_resp = client.get("/api/v1/system/health")  # anonymous liveness probe
+            auth_resp = client.get("/api/v1/system/health", headers=headers)
+            bad_resp = client.get("/api/v1/system/health", headers={"Authorization": "Bearer wrong-token"})
+        self.assertEqual(public_resp.status_code, 200)
+        public = public_resp.json()
+        self.assertEqual(public["status"], "ok")
+        self.assertFalse(public["detail_visible"])
+        self.assertEqual(public["storage"], {})
+        self.assertEqual(public["providers"], [])
+        self.assertEqual(public["stop_loss"]["uncovered_lot_ids"], [])
+        self.assertEqual(bad_resp.status_code, 401)
+
+        self.assertEqual(auth_resp.status_code, 200)
+        auth = auth_resp.json()
+        self.assertTrue(auth["detail_visible"])
+        self.assertEqual(auth["version"], "2.3.0")
+        storage = auth["storage"]
         for key in ("disk_free_gb", "disk_total_gb", "disk_used_pct", "db_size_mb", "local_backup_count",
                     "backups_size_mb", "market_history_rows", "symbols_with_history", "ledger_rows", "news_clusters"):
             self.assertIn(key, storage)
@@ -572,6 +620,7 @@ class TestPhase3Api(_DbTestBase):
         self.assertEqual(storage["symbols_with_history"], 1)
         self.assertEqual(storage["ledger_rows"], 1)
         self.assertGreaterEqual(storage["db_size_mb"], 0.0)
+        self.assertEqual(len(auth["providers"]), 6)
 
     def test_health_reports_stable_process_started_at(self) -> None:
         from datetime import datetime, timezone
@@ -792,8 +841,104 @@ class TestDeployArtifactsPhase3(unittest.TestCase):
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        for token in ("--base-url", "--token", "--mode", "persist-mark", "persist-check"):
+        for token in ("--base-url", "--token", "--mode", "persist-mark", "persist-check", "--expected-version"):
             self.assertIn(token, proc.stdout)
+
+    def test_deploy_smoke_test_run_all_uses_post_analysis_and_token_scoped_health(self) -> None:
+        import deploy_smoke_test
+
+        seen = []
+        started = "2026-12-27T00:00:00Z"
+        storage = {
+            "db_size_mb": 0.1, "backups_size_mb": 0.0, "local_backup_count": 0,
+            "market_history_rows": 1, "symbols_with_history": 1, "ledger_rows": 0,
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):  # keep test output quiet
+                pass
+
+            def _send(self, code, payload):
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _is_good(self):
+                return self.headers.get("Authorization") == "Bearer good-token"
+
+            def do_GET(self):
+                seen.append(("GET", self.path))
+                auth = self.headers.get("Authorization")
+                if self.path.startswith("/api/v1/system/health"):
+                    if auth is None:
+                        return self._send(200, {
+                            "status": "ok", "version": "2.3.0", "detail_visible": False,
+                            "process_started_at_utc": started, "checked_at_utc": started,
+                            "storage": {}, "providers": [], "stop_loss": {"message_fa": "x"},
+                        })
+                    if self._is_good():
+                        return self._send(200, {
+                            "status": "ok", "version": "2.3.0", "detail_visible": True,
+                            "process_started_at_utc": started, "checked_at_utc": started,
+                            "storage": storage, "stop_loss": {},
+                            "providers": [
+                                {"provider_id": "tsetmc", "status": "CONNECTED", "last_error": None},
+                                {"provider_id": "codal", "status": "CONNECTED", "last_error": None},
+                            ],
+                        })
+                    return self._send(401, {"detail": "Unauthorized"})
+                if self.path.startswith("/api/v1/ledger/performance"):
+                    if not self._is_good():
+                        return self._send(401, {"detail": "Unauthorized"})
+                    return self._send(200, {"by_action": [], "all_records_count": 0, "experimental_label": True})
+                if self.path.startswith("/api/v1/hot-picks"):
+                    return self._send(401, {"detail": "Unauthorized"})
+                return self._send(404, {"detail": "Not found"})
+
+            def do_POST(self):
+                seen.append(("POST", self.path))
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                if self.path == "/api/v1/analysis/46348559193224090?force=true" and self._is_good():
+                    return self._send(200, {"signal": {"action": "WAIT"}})
+                return self._send(404, {"detail": "Not found"})
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                rc = deploy_smoke_test.main([
+                    "--base-url", f"http://127.0.0.1:{server.server_address[1]}",
+                    "--token", "good-token",
+                    "--symbol", "46348559193224090",
+                    "--expected-version", "2.3.0",
+                    "--timeout", "5",
+                ])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        printed = out.getvalue()
+        self.assertEqual(rc, 0, msg=printed)
+        self.assertIn(("POST", "/api/v1/analysis/46348559193224090?force=true"), seen)
+        self.assertIn("PASS | public health hides detailed telemetry", printed)
+        self.assertIn("PASS | health with wrong token -> 401", printed)
+        self.assertIn("PASS | backend version matches release", printed)
+
+    def test_deploy_smoke_test_refuses_plain_http_non_localhost(self) -> None:
+        import deploy_smoke_test
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = deploy_smoke_test.main(["--base-url", "http://api.example.ir", "--token", "secret-token"])
+        self.assertEqual(rc, 2)
+        self.assertIn("must be https://", out.getvalue())
 
 
 def shutil_which(name: str):

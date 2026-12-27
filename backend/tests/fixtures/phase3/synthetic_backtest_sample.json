@@ -1,7 +1,7 @@
 {
   "generated_at_utc": "2026-12-26T01:59:34.365935Z",
   "db_path": "/tmp/sample_bourse.db",
-  "engine_version": "2.2.0",
+  "engine_version": "2.3.0",
   "read_only": true,
   "synthetic_disclaimer_fa": "این پایگاه داده کاملاً ساختگی است و فقط برای آزمون خط لولهٔ بک‌تست ساخته شده؛ هیچ عدد آن دادهٔ واقعی بازار نیست.",
   "rules": {

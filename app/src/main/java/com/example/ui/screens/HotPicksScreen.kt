@@ -111,7 +111,7 @@ fun HotPicksScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "پیشنهادات داغ زنده (۳ افقی)",
+                        text = "پیشنهادات داغ زنده (۲ افق)",
                         style = MaterialTheme.typography.headlineSmall,
                         color = TextPrimary,
                         fontWeight = FontWeight.ExtraBold

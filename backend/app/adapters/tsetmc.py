@@ -21,7 +21,7 @@ from cachetools import TTLCache
 
 from ..config import get_settings
 from ..db import get_recent_volume_rows, record_provider_health, upsert_flow_history, upsert_instruments
-from ..utils import average_prior_volume, normalize_persian, safe_div
+from ..utils import average_prior_volume, normalize_persian, safe_div, sanitize_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -150,8 +150,9 @@ class TsetmcAdapter:
             return None
         except Exception as exc:
             latency_ms = int((time.perf_counter() - t0) * 1000)
-            logger.warning("Provider %s failed for %s: %s", provider_id, url.split("?", 1)[0], exc)
-            record_provider_health(provider_id, "FAILED", latency_ms, error=str(exc)[:180])
+            safe_error = sanitize_error_text(exc)
+            logger.warning("Provider %s failed for %s: %s", provider_id, url.split("?", 1)[0], safe_error)
+            record_provider_health(provider_id, "FAILED", latency_ms, error=safe_error)
             return None
 
     async def fetch_market_watch(self, force: bool = False) -> List[MarketSnapshot]:
@@ -456,7 +457,7 @@ class TsetmcAdapter:
             last_price_rial=last_p,
             close_price_rial=close_p,
             yesterday_price_rial=prev_p,
-            daily_change_pct=round(safe_div((last_p or close_p) - prev_p, 1.0) * 100.0, 2),
+            daily_change_pct=round(((last_p or close_p) - prev_p) * 100.0 / float(prev_p), 2) if prev_p else 0.0,
             volume=vol,
             value_rial=int(pi.get("qTotCap") or 0),
             base_volume=int(info.get("baseVol") or 0),

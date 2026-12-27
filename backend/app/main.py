@@ -65,6 +65,10 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
+# httpx/httpcore log every outgoing URL at INFO, including BrsApi ?key=... and Bale
+# bot<TOKEN> URLs. Keep them at WARNING so API keys never reach stdout or bourse.log.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def configure_file_logging(

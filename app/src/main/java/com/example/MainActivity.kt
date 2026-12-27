@@ -297,7 +297,8 @@ fun BourseIntelligenceApp(
                                     },
                                     onDeleteLot = { viewModel.deleteLot(it) },
                                     onOpenSymbol = { viewModel.openSymbolAnalysis(it) },
-                                    onOpenEvidence = { viewModel.openEvidence(it) }
+                                    onOpenEvidence = { viewModel.openEvidence(it) },
+                                    isLiveMode = settings.isLiveFastApiMode
                                 )
                                 MainTab.LEDGER_HEALTH -> LedgerAndHealthScreen(
                                     ledger = ledger,

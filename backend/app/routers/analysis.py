@@ -62,10 +62,14 @@ async def analyze_symbol(
     settings = get_settings()
     owned_lots = list_active_lots(ins_code=clean_code)
     lots_fingerprint = stable_hash(
-        "|".join(f"{l['id']}:{l['quantity']}:{l['buy_price_rial']}" for l in owned_lots),
+        "|".join(
+            f"{l['id']}:{l['quantity']}:{l['buy_price_rial']}:{l.get('stop_loss_rial')}:{l.get('high_water_mark_rial')}"
+            for l in owned_lots
+        ),
         length=8,
     )
-    cache_key = f"analysis:v2:{horizon}:{clean_code}:{lots_fingerprint}"
+    # v3: fingerprint now includes trailing-stop fields so PATCH stop-loss invalidates cache.
+    cache_key = f"analysis:v3:{horizon}:{clean_code}:{lots_fingerprint}"
 
     if not force:
         cached = get_cached_analysis(cache_key)
