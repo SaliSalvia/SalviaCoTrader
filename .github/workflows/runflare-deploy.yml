@@ -29,7 +29,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Trigger deploy hook (optional)
         env:
@@ -57,6 +57,13 @@ jobs:
             echo "::notice title=Post-deploy smoke test skipped::Set API_BASE_URL and API_TOKEN in Settings -> Secrets and variables -> Actions to enable automatic verification after each Runflare deploy."
             exit 0
           fi
+          case "$API_BASE_URL" in
+            https://*) ;;
+            *)
+              echo "::error title=Insecure API_BASE_URL::API_BASE_URL must start with https://; the post-deploy smoke test never sends the bearer token over plain HTTP."
+              exit 1
+              ;;
+          esac
 
           HEALTH_URL="${API_BASE_URL%/}/api/v1/system/health"
           export HEALTH_URL
@@ -162,5 +169,7 @@ jobs:
           PY
 
           echo "New process confirmed. Running smoke test against the new version..."
-          # Read-only checks (health, process start time, disk report, TSETMC/Codal status from the server, 401 without token, ledger per-action).
-          python3 backend/scripts/deploy_smoke_test.py --base-url "$API_BASE_URL" --token "$API_TOKEN"
+          EXPECTED_VERSION="$(sed -n 's/^[[:space:]]*app_version: str = "\([^"]*\)".*/\1/p' backend/app/config.py | head -n 1)"
+          echo "Expected backend version: $EXPECTED_VERSION"
+          # Read-only checks (public health, authenticated health/storage/providers, 401s, ledger per-action, version match).
+          python3 backend/scripts/deploy_smoke_test.py --base-url "$API_BASE_URL" --token "$API_TOKEN" --expected-version "$EXPECTED_VERSION"

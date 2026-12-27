@@ -7,6 +7,7 @@ on:
       - master
     paths:
       - "backend/**"
+      - "scripts/check_versions.py"
       - "Dockerfile"
       - ".dockerignore"
       - "docker-compose.yml"
@@ -17,22 +18,32 @@ on:
       - master
     paths:
       - "backend/**"
+      - "scripts/check_versions.py"
       - "Dockerfile"
       - ".dockerignore"
       - "docker-compose.yml"
+      - ".github/workflows/backend-verify.yml"
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test-and-docker-check:
     name: Run Python Tests & Build Docker Image
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
           cache: "pip"
@@ -41,9 +52,12 @@ jobs:
       - name: Install backend dependencies
         run: pip install -r backend/requirements.txt
 
+      - name: Version consistency check (backend + Android)
+        run: python3 scripts/check_versions.py
+
       - name: Syntax check & full unit tests
         run: |
-          python -m compileall -q backend/app backend/tests
+          python -m compileall -q backend/app backend/tests backend/scripts scripts
           python -m unittest discover -s backend/tests -v
 
       - name: Smoke test FastAPI app import

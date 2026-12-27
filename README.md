@@ -14,7 +14,7 @@
 
 <h1 align="center">اینیکی واسه باباعه ❤️</h1>
 
-<p align="center"><b>SalviaCoTrader</b><br>دستیار کمک‌تصمیم برای بورس و فرابورس ایران</p>
+<p align="center"><b>SalviaCoTrader</b> — نسخهٔ 2.3.0<br>دستیار کمک‌تصمیم برای بورس و فرابورس ایران</p>
 
 ---
 
@@ -132,7 +132,11 @@ bash make_deploy_zip.sh
 ~~~
 
 ~~~bash
-python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.ir --token "$API_TOKEN"
+python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.ir --token "$API_TOKEN" --symbol 46348559193224090 --expected-version 2.3.0
+~~~
+
+~~~bash
+python3 scripts/check_versions.py --tag v2.3.0
 ~~~
 
 ## 🧱 اجزای فنی تکمیلی
@@ -142,8 +146,11 @@ python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.i
 - `backend/scripts/deploy_smoke_test.py` : آزمون سلامت استقرار، احراز هویت و ماندگاری داده بعد از restart
 - `make_deploy_zip.sh` : ساخت `salvia-deploy.zip` و فایل `sha256` برای آپلود دستی در Runflare (روش جایگزین)
 - `.github/workflows/runflare-deploy.yml` : بررسی خودکار سلامت و smoke test بعد از هر دیپلوی خودکار Runflare روی `main`
+- `.github/workflows/build-android-apk.yml` : تست، بیلد و امضای APK، تأیید با `apksigner`/`aapt` و انتشار GitHub Release روی tag `v*`؛ جزئیات در [چرخهٔ انتشار](RELEASING.md)
+- `scripts/check_versions.py` : دروازهٔ هماهنگی نسخهٔ اپ/بک‌اند/موتور و تطابق tag با `versionName`
 - کارنامه: بازده ۵/۲۰/۶۰ روزه از پایانی همان روز معاملاتی، ثبت برخورد هدف/حد ضرر، آمار جدا برای `BUY_CANDIDATE` و `WAIT/NO_DATA`
-- بودجهٔ دیسک: پشتیبان محلی حداکثر ۳ نسخه، لاگ چرخشی، گزارش مصرف دیسک در `/api/v1/system/health`
+- بودجهٔ دیسک: پشتیبان محلی حداکثر ۳ نسخه، لاگ چرخشی، گزارش مصرف دیسک در `/api/v1/system/health` (جزئیات فقط با توکن معتبر؛ پاسخ عمومی حداقلی است)
+- تغییرات نسخه‌ها: [CHANGELOG.md](CHANGELOG.md)
 
 ## ⚖️ صداقت و محدودیت‌ها
 
@@ -154,6 +161,8 @@ python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.i
 - در صف فروش ممکن است حد ضرر اجرا نشود.
 - قطعی یا خطای منابع داده می‌تواند تحلیل را محدود کند.
 - این پروژه برای استفادهٔ شخصی و خانوادگی ساخته شده و مشاورهٔ سرمایه‌گذاری یا سرویس سیگنال‌فروشی نیست.
+- توکن دسترسی سرور داخل APK نسخهٔ release قرار می‌گیرد (برای استفادهٔ شخصی/خانوادگی)؛ فایل APK را در دسترس عموم قرار ندهید و در صورت لو رفتن، `API_ACCESS_TOKEN` سرور و Secret `API_TOKEN` را عوض کنید.
+- آدرس سرور در نسخهٔ release فقط با `https://` پذیرفته می‌شود و توکن فقط به همان آدرس ارسال می‌شود.
 
 ---
 
@@ -168,8 +177,8 @@ python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.i
 ## 🚀 راه‌اندازی
 
 1. مخزن GitHub را در Runflare به شاخهٔ `main` وصل کنید تا هر مرج خودکار دیپلوی شود؛ جزئیات در [راهنمای استقرار](DEPLOY_RUNFLARE.md).
-2. تنظیمات امن را در GitHub Secrets ثبت کنید (`API_BASE_URL`، `API_TOKEN` و ۳ Secret امضای APK؛ به‌علاوهٔ `RUNFLARE_DEPLOY_HOOK` اگر پنل Deploy Hook دارد).
-3. فایل APK را از بخش Actions دریافت و روی گوشی نصب کنید.
+2. ۵ Secret لازم را ثبت کنید (`KEYSTORE_BASE64`، `STORE_PASSWORD`، `KEY_PASSWORD`، `API_BASE_URL`، `API_TOKEN`؛ به‌علاوهٔ `RUNFLARE_DEPLOY_HOOK` اگر پنل Deploy Hook دارد). دستورهای تک‌خطی Termux در [چرخهٔ انتشار](RELEASING.md) آمده است.
+3. برای ساخت نسخهٔ رسمی، بعد از مرج روی `main` یک tag مثل `v2.3.0` بزنید تا workflow تست کند، APK امضاشده را بسازد و GitHub Release را با APK و `SHA256SUMS.txt` منتشر کند. APK را از بخش Releases (یا Artifacts در Actions) دریافت و روی گوشی نصب کنید.
 
 ---
 

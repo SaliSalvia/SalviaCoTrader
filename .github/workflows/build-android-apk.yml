@@ -1,4 +1,4 @@
-name: Build Installable Android APK
+name: Build & Release Android APK
 
 on:
   push:
@@ -13,41 +13,62 @@ on:
       - master
   workflow_dispatch:
 
+# Read-only by default; only the publish-release job (tag pushes) may write a Release.
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: android-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
-    name: Test Android (unit tests)
+    name: Test Android (unit tests) & version gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Check version metadata (tag must equal app versionName)
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "tag" ]; then
+            VERSION="$(python3 scripts/check_versions.py --print-version --tag "$REF_NAME")"
+          else
+            VERSION="$(python3 scripts/check_versions.py --print-version)"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Verified version: $VERSION"
+
       - name: Accept Android SDK licenses
         run: |
           if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
       - name: Prepare debug.keystore for debug variant signing
         run: |
-          if [ -f "debug.keystore.base64" ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f "debug.keystore" ]; then
+          if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -63,28 +84,32 @@ jobs:
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
   build-apk:
-    name: Build Signed Release APK
+    name: Build & Verify Signed Release APK
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      built: ${{ steps.secrets.outputs.ready }}
+      version: ${{ needs.test.outputs.version }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
       - name: Accept Android SDK licenses
         run: |
           if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
@@ -111,15 +136,27 @@ jobs:
             if [ "$EVENT_NAME" = "pull_request" ]; then
               echo "::notice title=Signed release APK skipped::Missing GitHub Secrets:$missing. Unit tests ran and this PR stays green; add all 5 secrets (Settings -> Secrets and variables -> Actions) before merging so main/tag builds can sign the APK."
               echo "ready=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "::error title=Missing GitHub Secrets::Missing GitHub Secrets:$missing. Add KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (alias upload), API_BASE_URL and API_TOKEN in Settings -> Secrets and variables -> Actions."
-              exit 1
+              exit 0
             fi
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "::error title=Missing GitHub Secrets::Missing GitHub Secrets:$missing. Add KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (alias upload), API_BASE_URL and API_TOKEN in Settings -> Secrets and variables -> Actions. See RELEASING.md."
+            exit 1
           fi
+          case "$API_BASE_URL" in
+            https://*) ;;
+            *)
+              echo "::error title=Insecure API_BASE_URL::API_BASE_URL must start with https:// because the bearer token is embedded in the APK."
+              exit 1
+              ;;
+          esac
+          case "$API_BASE_URL" in
+            *yourdomain.ir*|*example.com*|*example.ir*|*localhost*|*127.0.0.1*)
+              echo "::error title=Placeholder API_BASE_URL::API_BASE_URL still looks like a placeholder/local address. Set the real https URL of the Runflare backend."
+              exit 1
+              ;;
+          esac
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
-      - name: Build Signed Release APK (fixed upload keystore from Secrets)
+      - name: Build, sign and verify Release APK
         if: steps.secrets.outputs.ready == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -127,36 +164,85 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           API_BASE_URL: ${{ secrets.API_BASE_URL }}
           API_TOKEN: ${{ secrets.API_TOKEN }}
+          VERSION: ${{ needs.test.outputs.version }}
         run: |
           set -euo pipefail
           # Fixed upload keystore: decoded to a temp path, never committed to the repo.
           # The same key must be used for every release so the new APK installs over the old one.
           KEYSTORE_FILE="$RUNNER_TEMP/upload-key.jks"
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+
+          # Validate keystore password + alias before spending time on Gradle.
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASSWORD" -alias upload > /dev/null
+
           export KEYSTORE_PATH="$KEYSTORE_FILE"
           ./gradlew :app:assembleRelease --no-daemon
+
           APK_PATH="app/build/outputs/apk/release/app-release.apk"
           test -f "$APK_PATH"
-          ls -lh "$APK_PATH"
 
-      - name: Collect Installable APK Artifacts
-        if: steps.secrets.outputs.ready == 'true'
-        run: |
+          # BuildConfig must contain the real https URL and a non-empty token (never printed).
+          BUILD_CONFIG="app/build/generated/source/buildConfig/release/com/example/BuildConfig.java"
+          grep -q 'API_BASE_URL = "https://' "$BUILD_CONFIG"
+          grep -q 'API_TOKEN = "[^"]' "$BUILD_CONFIG"
+
+          # Verify signature (APK Signature Scheme v1/v2/v3) and metadata with the Android SDK tools.
+          BUILD_TOOLS_DIR="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          test -x "$BUILD_TOOLS_DIR/apksigner"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
+
+          AAPT_BIN="$BUILD_TOOLS_DIR/aapt"
+          if [ ! -x "$AAPT_BIN" ]; then AAPT_BIN="$BUILD_TOOLS_DIR/aapt2"; fi
+          BADGING="$("$AAPT_BIN" dump badging "$APK_PATH" | head -n 1)"
+          echo "$BADGING"
+          PKG_NAME="$(echo "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          PKG_CODE="$(echo "$BADGING" | sed -n "s/^package: name='[^']*' versionCode='\([^']*\)'.*/\1/p")"
+          PKG_VERSION="$(echo "$BADGING" | sed -n "s/^package: name='[^']*' versionCode='[^']*' versionName='\([^']*\)'.*/\1/p")"
+          echo "package=$PKG_NAME versionCode=$PKG_CODE versionName=$PKG_VERSION"
+          test "$PKG_NAME" = "com.aistudio.bourseintel.krmxvp"
+          test "$PKG_VERSION" = "$VERSION"
+          test -n "$PKG_CODE"
+          test "$PKG_CODE" -gt 0
+
           mkdir -p release-apks
-          cp app/build/outputs/apk/release/app-release.apk release-apks/iniki-vase-baba-release.apk
+          cp "$APK_PATH" "release-apks/SalviaCoTrader-${VERSION}.apk"
+          cp "$APK_PATH" "release-apks/iniki-vase-baba-release.apk"
+          (cd release-apks && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
           ls -lh release-apks/
 
       - name: Upload APK Artifact
         if: steps.secrets.outputs.ready == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iniki-vase-baba-apk
-          path: release-apks/*.apk
+          path: release-apks/*
           retention-days: 30
+          if-no-files-found: error
 
-      - name: Publish GitHub Release on Version Tag
-        if: startsWith(github.ref, 'refs/tags/v') && steps.secrets.outputs.ready == 'true'
-        uses: softprops/action-gh-release@v2
+  publish-release:
+    name: Publish GitHub Release
+    needs: [test, build-apk]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.build-apk.outputs.built == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          files: release-apks/*.apk
+          name: iniki-vase-baba-apk
+          path: dist
+
+      - name: Publish GitHub Release with APK + checksums
+        uses: softprops/action-gh-release@9f4e577e47828b3cac2364788467c2c2707c8762 # v3.1.1
+        with:
+          name: "اینیکی واسه باباعه v${{ needs.test.outputs.version }}"
+          files: |
+            dist/SalviaCoTrader-${{ needs.test.outputs.version }}.apk
+            dist/iniki-vase-baba-release.apk
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
           generate_release_notes: true
