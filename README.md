@@ -1,187 +1,104 @@
 <div align="center">
 
+# SalviaCoTrader
+### Decision-Support Assistant for the Tehran Stock Exchange
+
+**An Android app + personal FastAPI server that collects market data (TSETMC / Codal), scores it with transparent rules, and explains every suggestion in plain language. Not a trading bot.**
 
 ![Android](https://img.shields.io/badge/Android-Kotlin%20%7C%20Compose-3DDC84?logo=android&logoColor=white)
-![Build](https://img.shields.io/badge/Build-GitHub%20Actions-2088FF?logo=githubactions&logoColor=white)
 ![Backend](https://img.shields.io/badge/Backend-FastAPI-009688?logo=fastapi&logoColor=white)
+![Deploy](https://img.shields.io/badge/Deploy-Docker%20%2B%20Runflare-2088FF?logo=docker&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-0A7F5A)
 
 </div>
 
 ---
 
+## What is this?
+
+SalviaCoTrader gathers Iranian stock-market data, measures every symbol against **transparent, auditable rules**, and reports the outcome in simple language. Every suggestion carries its reasons, its risks and its data date — and "wait" is treated as a first-class, valuable answer.
+
+**It is not a trading robot.** It never places orders. The final decision always belongs to the user.
+
+## Core principles
+
+- **Honest data:** every number is either real or explicitly labeled "no data"
+- **Transparent logic:** every suggestion has documented reasons — and every rejection too
+- **Measured outcomes:** suggestions are logged and later scored against reality; failures are never deleted
+
+## How it works
+
+### Signals
+🟢 buy candidate · 🔵 hold · 🔴 exit warning · 🟡 wait · ⚪ insufficient data — each with entry range, stop-loss, target, post-commission risk/reward ratio, suggested position size, blockers and data date.
+
+### Pre-buy filters
+A symbol must pass: data freshness & history depth · tradability (not a locked queue) · liquidity · overall market regime · no fresh negative Codal disclosure · minimum 1.5 post-commission reward/risk · price-range consistency.
+
+### AI role
+The language model only **explains** the result in plain Persian. It has **no authority to change any number or decision**.
+
+### Scorecard (real accountability)
+Returns are tracked at 5 / 20 / 60 trading days after each suggestion, with target/stop-loss hit registration and comparison against the total index. Losing entries are kept, never removed.
+
+## Backtesting (walk-forward, read-only)
+
+```bash
+python3 backend/scripts/backtest.py --db /data/bourse.db --out backend/scripts/backtest_results/
+```
+
+Walk-forward split (default 3y train / 1y rolling test), entry at next-day open, locked buy queue = no trade, 1.25% round-trip commission + 0.5% slippage. Reports include trade count, win rate, net expectancy, profit factor, max drawdown, index comparison and a ≥100-sample random baseline. The "experimental" label is only removed when: ≥100 trades, positive net expectancy, profit factor ≥1.3, better than 90th percentile of random entries.
+
+## Tech stack
+
+- **App:** Kotlin, Jetpack Compose
+- **Server:** FastAPI + SQLite (Bearer-token auth)
+- **Data:** TSETMC + Codal
+- **Deploy:** Docker on Runflare, auto-deploy from `main`, version-gated signed releases (`RELEASING.md`)
+
+## Honest limitations
+
+> **No profit is ever guaranteed.** Past performance does not predict future results. In a locked sell queue the stop-loss may not execute. Data outages can limit analysis. This project is for personal and family use and is not investment advice or a paid signal service.
+
+---
 
 <div dir="rtl">
 
-<h1 align="center">اینیکی واسه باباعه ❤️</h1>
+# SalviaCoTrader
+### دستیار کمک‌تصمیم برای بورس و فرابورس ایران
 
-<p align="center"><b>SalviaCoTrader</b> — نسخهٔ 2.3.0<br>دستیار کمک‌تصمیم برای بورس و فرابورس ایران</p>
+**یک اپ اندروید به‌همراه سرور شخصی FastAPI که داده‌های بازار را از TSETMC و کدال جمع می‌کند، با قواعدی شفاف می‌سنجد و به زبان ساده توضیح می‌دهد. ربات معامله‌گر نیست و هیچ سفارشی ثبت نمی‌کند.**
 
----
+## اصول
 
-## 🌷 تقدیم به بابا
+- **دادهٔ درست:** هر عدد یا واقعی است، یا صادقانه «داده نیست» نوشته می‌شود
+- **منطق روشن:** هر پیشنهاد دلیل دارد و هر رد شدن هم دلیل دارد
+- **سنجش نتیجه:** پیشنهادها ثبت می‌شوند و عملکردشان بعداً بررسی می‌شود؛ نتایج ناموفق حذف نمی‌شوند
 
-بابا جان، روز پدر مبارک.
+## عملکرد
 
-این پروژه هدیهٔ من به توست. خواستم امسال تبریکم فقط چند کلمه نباشد. خواستم چیزی باشد که برایش وقت گذاشته‌ام، فکر کرده‌ام و با دست‌های خودم ساخته‌ام.
+- سیگنال‌ها: نامزد خرید، نگه‌داشتن، هشدار خروج، صبر، دادهٔ کافی نیست — هر کدام با محدودهٔ ورود، حد ضرر، هدف، نسبت سود به ریسک پس از کارمزد، درصد پیشنهادی از سرمایه، دلیل‌ها، موانع و تاریخ داده
+- ۷ فیلتر پیش از خرید (تازگی داده، نقدشوندگی، وضعیت بازار، خبر کدال، نسبت ۱٫۵ سود/ریسک و...)
+- دو افق تحلیل: کوتاه‌مدت (۳ تا ۱۰ روز) و میان‌مدت (۱۵ تا ۴۵ روز)
+- کارنامهٔ واقعی: بازده ۵/۲۰/۶۰ روزه، ثبت رسیدن به هدف یا حد ضرر، مقایسه با شاخص کل
+- هوش مصنوعی فقط توضیح می‌دهد؛ اجازهٔ تغییر هیچ عدد یا تصمیمی ندارد
+- بک‌تست Walk-Forward فقط‌خواندنی با کارمزد ۱٫۲۵٪ + slippage ۰٫۵٪ و baseline تصادفی
 
-آرزویم این است که وقتی بازش می‌کنی خیالت کمی راحت‌تر باشد. عدد ساختگی نبینی. وقتی چیزی معلوم نیست، صادقانه بشنوی. و پیش از هر تصمیم، خطرش را هم ببینی.
-
-دوستت دارم.
-
-**سالار** — روز پدر ۱۴۰۵
-
----
-
-## 🧭 این پروژه چیست؟
-
-یک اپ اندروید به‌همراه سرور شخصی است که داده‌های بازار را جمع می‌کند، آن‌ها را با قواعدی شفاف می‌سنجد و به زبان ساده توضیح می‌دهد.
-
-این برنامه **ربات معامله‌گر نیست** و هیچ سفارشی ثبت نمی‌کند. تصمیم نهایی همیشه با خود کاربر است.
-
-## 🎯 هدف
-
-- **دادهٔ درست:** هر عدد یا واقعی است، یا نوشته می‌شود «داده نیست».
-- **منطق روشن:** هر پیشنهاد دلیل دارد و هر رد شدن هم دلیل دارد.
-- **سنجش نتیجه:** پیشنهادها ثبت می‌شوند و عملکردشان بعداً بررسی می‌شود.
-
-در این برنامه «صبر کن» هم یک پاسخ کامل و ارزشمند است.
-
----
-
-## ✨ قابلیت‌ها
-
-### 🔍 تحلیل نماد
-
-دو نگاه جدا دارد: یکی برای کسی که می‌خواهد بخرد و دیگری برای کسی که سهم را دارد. نمودار کندلی، روند، مومنتوم، حجم و جریان پول حقیقی را هم نشان می‌دهد.
-
-### 🚦 پاسخ‌های ممکن
-
-- 🟢 نامزد خرید
-- 🔵 نگه‌داشتن
-- 🔴 هشدار خروج
-- 🟡 صبر
-- ⚪ دادهٔ کافی نیست
-
-هر سیگنال محدودهٔ ورود، حد ضرر، هدف، نسبت سود به ریسک پس از کارمزد، درصد پیشنهادی از سرمایه، دلیل‌ها، موانع و تاریخ داده را دارد.
-
-### 🛡️ فیلترهای پیش از خرید
-
-اگر نمادی در یکی از این‌ها رد شود، پیشنهاد خرید نمی‌گیرد:
-
-1. دادهٔ تازه و تاریخچهٔ کافی
-2. قابل معامله بودن و نبودن در صف قفل
-3. نقدشوندگی کافی
-4. مساعد بودن وضعیت کلی بازار
-5. نداشتن خبر منفی تازه در کدال
-6. نسبت سود به ریسک حداقل ۱.۵ پس از کارمزد
-7. سازگاری قیمت‌ها با دامنهٔ مجاز
-
-### 📊 فرصت‌های بازار
-
-فرصت‌ها در دو افق بررسی می‌شوند:
-
-- **کوتاه‌مدت:** ۳ تا ۱۰ روز
-- **میان‌مدت:** ۱۵ تا ۴۵ روز
-
-فهرست به‌زور پر نمی‌شود. بعضی روزها ممکن است هیچ پیشنهادی نباشد.
-
-### 💼 پرتفوی و مراقبت
-
-- حد ضرر جدا برای هر خرید
-- حد ضرر متحرک که فقط رو به بالا حرکت می‌کند
-- هشدار در پیام‌رسان بله (اختیاری)
-
-### 📒 کارنامهٔ واقعی
-
-- بازده پیشنهادها پس از ۵، ۲۰ و ۶۰ روز معاملاتی
-- ثبت رسیدن به هدف یا حد ضرر
-- مقایسه با شاخص کل
-- نتیجه‌های ناموفق حذف نمی‌شوند
-
-### 🤖 نقش هوش مصنوعی
-
-هوش مصنوعی فقط نتیجه را به فارسی ساده **توضیح می‌دهد**. اجازهٔ تغییر هیچ عدد یا تصمیمی را ندارد.
-
----
-
-## 🧪 بک‌تست و معیار اعتبارسنجی
-
-اسکریپت بک‌تست جدا از سرور و فقط با کتابخانهٔ استاندارد پایتون اجرا می‌شود و پایگاه داده را فقط‌خواندنی باز می‌کند:
-
-~~~bash
+```bash
 python3 backend/scripts/backtest.py --db /data/bourse.db --out backend/scripts/backtest_results/
-~~~
+```
 
-- تقسیم Walk-Forward (پیش‌فرض: ۳ سال train و ۱ سال test جابه‌جاشونده)؛ انتخاب پارامتر فقط روی train و ارزیابی test فقط یک‌بار.
-- ورود با قیمت open روز بعد از سیگنال؛ صف خرید قفل = معاملهٔ انجام‌نشده؛ کارمزد رفت‌وبرگشت ۱٫۲۵٪ + slippage ۰٫۵٪؛ لمس هم‌زمان هدف و حد ضرر در یک کندل = حد ضرر.
-- گزارش JSON و Markdown با تعداد معامله، نرخ برد، expectancy خالص، profit factor، حداکثر افت سرمایه، مقایسه با شاخص کل، baseline تصادفی (حداقل ۱۰۰ نمونه) و تفکیک per horizon و per blocker.
-- شرط برداشتن برچسب «آزمایشی» روی دادهٔ test: حداقل ۱۰۰ معامله، expectancy خالص مثبت، profit factor حداقل ۱٫۳ و بهتر از صدک ۹۰ ورود تصادفی. تصمیم نهایی با مالک پروژه است.
+## ساختار فنی
 
-## 🗂️ دستورهای کاربردی (Termux، هر کدام یک خط)
+اپ: Kotlin و Jetpack Compose · سرور: FastAPI و SQLite · داده: TSETMC و Codal · امنیت: توکن Bearer · استقرار: Docker روی Runflare با دیپلوی خودکار از GitHub
 
-~~~bash
-python3 -m unittest discover -s backend/tests -v
-~~~
+## صداقت و محدودیت‌ها
 
-~~~bash
-python3 backend/scripts/backfill_history.py --db /data/bourse.db --days 1250
-~~~
+هیچ سودی تضمین نمی‌شود. عملکرد گذشته آینده را تضمین نمی‌کند. در صف فروش ممکن است حد ضرر اجرا نشود. این پروژه برای استفادهٔ شخصی و خانوادگی ساخته شده و مشاورهٔ سرمایه‌گذاری یا سرویس سیگنال‌فروشی نیست.
 
-~~~bash
-bash make_deploy_zip.sh
-~~~
+> این پروژه با عشق، برای پدر ساخته شد — «عدد ساختگی نبینی. وقتی چیزی معلوم نیست، صادقانه بشنوی. و پیش از هر تصمیم، خطرش را هم ببینی.»
 
-~~~bash
-python3 backend/scripts/deploy_smoke_test.py --base-url https://api.yourdomain.ir --token "$API_TOKEN" --symbol 46348559193224090 --expected-version 2.3.0
-~~~
+## مجوز
 
-~~~bash
-python3 scripts/check_versions.py --tag v2.3.0
-~~~
-
-## 🧱 اجزای فنی تکمیلی
-
-- `backend/scripts/backtest.py` : بک‌تست Walk-Forward فقط‌خواندنی، جدا از سرور
-- `backend/scripts/make_fixture_db.py` : ساخت پایگاه دادهٔ ساختگی برای آزمون خط لولهٔ بک‌تست (اعداد آن واقعی نیست)
-- `backend/scripts/deploy_smoke_test.py` : آزمون سلامت استقرار، احراز هویت و ماندگاری داده بعد از restart
-- `make_deploy_zip.sh` : ساخت `salvia-deploy.zip` و فایل `sha256` برای آپلود دستی در Runflare (روش جایگزین)
-- `.github/workflows/runflare-deploy.yml` : بررسی خودکار سلامت و smoke test بعد از هر دیپلوی خودکار Runflare روی `main`
-- `.github/workflows/build-android-apk.yml` : تست، بیلد و امضای APK، تأیید با `apksigner`/`aapt` و انتشار GitHub Release روی tag `v*`؛ جزئیات در [چرخهٔ انتشار](RELEASING.md)
-- `scripts/check_versions.py` : دروازهٔ هماهنگی نسخهٔ اپ/بک‌اند/موتور و تطابق tag با `versionName`
-- کارنامه: بازده ۵/۲۰/۶۰ روزه از پایانی همان روز معاملاتی، ثبت برخورد هدف/حد ضرر، آمار جدا برای `BUY_CANDIDATE` و `WAIT/NO_DATA`
-- بودجهٔ دیسک: پشتیبان محلی حداکثر ۳ نسخه، لاگ چرخشی، گزارش مصرف دیسک در `/api/v1/system/health` (جزئیات فقط با توکن معتبر؛ پاسخ عمومی حداقلی است)
-- تغییرات نسخه‌ها: [CHANGELOG.md](CHANGELOG.md)
-
-## ⚖️ صداقت و محدودیت‌ها
-
-> **هیچ سودی تضمین نمی‌شود.**
-
-- سیگنال‌ها برچسب **«آزمایشی»** دارند تا آزمون روی داده‌های گذشته معیارهای لازم را برآورده کند: حداقل ۱۰۰ معامله، سود انتظاری مثبت پس از هزینه‌ها، profit factor حداقل ۱.۳ و عملکرد بهتر از ورود تصادفی.
-- عملکرد گذشته، آینده را تضمین نمی‌کند.
-- در صف فروش ممکن است حد ضرر اجرا نشود.
-- قطعی یا خطای منابع داده می‌تواند تحلیل را محدود کند.
-- این پروژه برای استفادهٔ شخصی و خانوادگی ساخته شده و مشاورهٔ سرمایه‌گذاری یا سرویس سیگنال‌فروشی نیست.
-- توکن دسترسی سرور داخل APK نسخهٔ release قرار می‌گیرد (برای استفادهٔ شخصی/خانوادگی)؛ فایل APK را در دسترس عموم قرار ندهید و در صورت لو رفتن، `API_ACCESS_TOKEN` سرور و Secret `API_TOKEN` را عوض کنید.
-- آدرس سرور در نسخهٔ release فقط با `https://` پذیرفته می‌شود و توکن فقط به همان آدرس ارسال می‌شود.
-
----
-
-## 🧱 ساختار فنی
-
-- **اپ:** Kotlin و Jetpack Compose
-- **سرور:** FastAPI و SQLite
-- **داده:** TSETMC و Codal
-- **امنیت:** توکن Bearer
-- **استقرار:** Docker روی Runflare با دیپلوی خودکار از GitHub روی `main`
-
-## 🚀 راه‌اندازی
-
-1. مخزن GitHub را در Runflare به شاخهٔ `main` وصل کنید تا هر مرج خودکار دیپلوی شود؛ جزئیات در [راهنمای استقرار](DEPLOY_RUNFLARE.md).
-2. ۵ Secret لازم را ثبت کنید (`KEYSTORE_BASE64`، `STORE_PASSWORD`، `KEY_PASSWORD`، `API_BASE_URL`، `API_TOKEN`؛ به‌علاوهٔ `RUNFLARE_DEPLOY_HOOK` اگر پنل Deploy Hook دارد). دستورهای تک‌خطی Termux در [چرخهٔ انتشار](RELEASING.md) آمده است.
-3. برای ساخت نسخهٔ رسمی، بعد از مرج روی `main` یک tag مثل `v2.3.0` بزنید تا workflow تست کند، APK امضاشده را بسازد و GitHub Release را با APK و `SHA256SUMS.txt` منتشر کند. APK را از بخش Releases (یا Artifacts در Actions) دریافت و روی گوشی نصب کنید.
-
----
-
-<p align="center">ساخته‌شده با ❤️ برای بابا</p>
+MIT — فایل [LICENSE](LICENSE).
 
 </div>
